@@ -1,5 +1,5 @@
 import { createTwoFilesPatch } from "diff";
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, commonError } from "../api.ts";
 import type { Draft } from "../store/draft.ts";
 import { Alert, Button, Collapsible, Dialog, Diff, Field, Input } from "./ui/index.tsx";
@@ -17,32 +17,12 @@ export default function DraftReviewSheet({
   const [title, setTitle] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const patches = useMemo(
-    () =>
-      Object.entries(draft.changes)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([path, text]) => {
-          const original = draft.snapshot.files[path];
-          return {
-            path,
-            patch: createTwoFilesPatch(
-              original === undefined ? "/dev/null" : "a/" + path,
-              text === null ? "/dev/null" : "b/" + path,
-              original ?? "",
-              text ?? "",
-              undefined,
-              undefined,
-              { context: 3 },
-            ),
-          };
-        }),
-    [draft.changes, draft.snapshot.files],
-  );
+  const changes = Object.entries(draft.changes).sort(([a], [b]) => a.localeCompare(b));
 
   return (
     <Dialog
       title="审阅并提交草稿"
-      description={`共 ${patches.length} 个文件存在改动，提交后将创建待审批变更。`}
+      description={`共 ${changes.length} 个文件存在改动，提交后将创建待审批变更。`}
       sheet
       onClose={() => {
         if (!sending) close();
@@ -94,20 +74,8 @@ export default function DraftReviewSheet({
         {error && <Alert tone="danger">{error}</Alert>}
 
         <div className="grid gap-3">
-          {patches.map((file, i) => (
-            <div key={file.path} className="rounded-xl border border-border bg-card p-3">
-              <Collapsible
-                defaultOpen={i === 0}
-                title={
-                  <span className="inline-flex items-center gap-2 font-mono text-xs">
-                    <FileCodeIcon className="size-3.5 text-muted-foreground" />
-                    <span className="break-all">{file.path}</span>
-                  </span>
-                }
-              >
-                <Diff patch={file.patch} />
-              </Collapsible>
-            </div>
+          {changes.map(([path, text]) => (
+            <ReviewFile key={path} draft={draft} path={path} text={text} />
           ))}
         </div>
 
@@ -121,5 +89,65 @@ export default function DraftReviewSheet({
         </div>
       </form>
     </Dialog>
+  );
+}
+
+function ReviewFile({ draft, path, text }: { draft: Draft; path: string; text: string | null }) {
+  const immediate = draft.snapshot.files[path];
+  const isNew = immediate === undefined && !draft.snapshot.attachments[path];
+  const [original, setOriginal] = useState<string | undefined>(immediate);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [generation, setGeneration] = useState(0);
+
+  useEffect(() => {
+    if (!generation || isNew) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    void draft.baseText(path, controller.signal).then((value) => {
+      if (!controller.signal.aborted) setOriginal(value);
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setError(commonError(cause));
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [draft, generation, isNew, path]);
+
+  const loaded = isNew || original !== undefined;
+  const patch = loaded
+    ? createTwoFilesPatch(
+        isNew ? "/dev/null" : "a/" + path,
+        text === null ? "/dev/null" : "b/" + path,
+        original ?? "",
+        text ?? "",
+        undefined,
+        undefined,
+        { context: 3 },
+      )
+    : "";
+  return (
+    <div className="rounded-xl border border-border bg-card p-3">
+      <Collapsible
+        title={
+          <span className="inline-flex items-center gap-2 font-mono text-xs">
+            <FileCodeIcon className="size-3.5 text-muted-foreground" />
+            <span className="break-all">{path}</span>
+          </span>
+        }
+      >
+        {loaded ? (
+          <Diff patch={patch} />
+        ) : (
+          <div className="grid justify-items-start gap-2">
+            {error && <Alert tone="danger">{error}</Alert>}
+            <Button variant="outline" size="sm" disabled={loading} onClick={() => setGeneration((value) => value + 1)}>
+              {loading ? "加载中…" : error ? "重试加载差异" : "加载差异"}
+            </Button>
+          </div>
+        )}
+      </Collapsible>
+    </div>
   );
 }

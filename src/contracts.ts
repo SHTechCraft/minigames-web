@@ -9,8 +9,9 @@ export type Permissions = {
 
 export type Snapshot = {
   revision: string;
+  version: string | null;
   files: Record<string, string>;
-  readOnly: string[];
+  attachments: Record<string, { size: number; editable: boolean }>;
 };
 
 export type PageProps = {

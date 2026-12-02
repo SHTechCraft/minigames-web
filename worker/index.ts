@@ -2,10 +2,11 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
+import { versionBumps } from "../shared/release-version.ts";
 import { z } from "zod";
 import { assets } from "./assets.ts";
 import { accessForAccount } from "./identity.ts";
-import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChanges, workspaceSnapshot } from "./release-workspace.ts";
+import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChangeFile, workspaceChanges, workspaceFile, workspaceSnapshot } from "./release-workspace.ts";
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
 import { auth, readSession } from "./session.ts";
@@ -14,6 +15,8 @@ import type { Bindings } from "./session.ts";
 type WorkspaceEnv = { Bindings: Bindings; Variables: { actor: string; canEdit: boolean; canApprove: boolean } };
 const app = new Hono<WorkspaceEnv>();
 const revision = z.uuid();
+const configPath = z.string().min(1).max(1024);
+const approval = z.strictObject({ bump: z.enum(versionBumps).default("patch") });
 
 const requirePermission = (permission: "canEdit" | "canApprove") =>
   createMiddleware<WorkspaceEnv>(async (c, next) => {
@@ -43,6 +46,9 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.get("/api/snapshot", async (c) => c.json(await workspaceSnapshot(c.env)));
+app.get("/api/snapshot/file", async (c) => c.json(await workspaceFile(
+  c.env, revision.parse(c.req.query("revision")), configPath.parse(c.req.query("path")),
+)));
 app.get("/api/changes", async (c) => c.json(await workspaceChanges(c.env)));
 app.post("/api/changes", requirePermission("canEdit"), async (c) => {
   const input = z.strictObject({
@@ -54,13 +60,16 @@ app.post("/api/changes", requirePermission("canEdit"), async (c) => {
 app.get("/api/changes/:id", async (c) => c.json(await workspaceChange(
   c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"), c.get("canEdit"),
 )));
+app.get("/api/changes/:id/file", async (c) => c.json(await workspaceChangeFile(
+  c.env, revision.parse(c.req.param("id")), configPath.parse(c.req.query("path")),
+)));
 app.post("/api/changes/:id/rollback", requirePermission("canEdit"), async (c) => {
   const input = z.strictObject({ revision }).parse(await c.req.json());
   return c.json(await rollbackWorkspaceChange(c.env, revision.parse(c.req.param("id")), input.revision, c.get("actor")), 201);
 });
 app.post("/api/changes/:id/approve", requirePermission("canApprove"), async (c) => {
-  await approveWorkspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"));
-  return c.json({ ok: true });
+  const { bump } = approval.parse(await c.req.json());
+  return c.json(await approveWorkspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"), bump));
 });
 app.post("/api/changes/:id/close", async (c) => {
   if (!c.get("canEdit") && !c.get("canApprove")) throw new HTTPException(403, { message: "没有关闭变更的权限" });

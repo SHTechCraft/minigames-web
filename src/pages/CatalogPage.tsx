@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { findArtifactKey, findCoreKey, manifestKinds, version } from "../../shared/schema.ts";
 import type { Bundle, Manifest, ManifestKind, ResourcePack, ResourcePacks, ServerDefinition } from "../../shared/schema.ts";
+import { packReferenceKey, readPackReference, type PackReference } from "../../shared/resource-pack-references.ts";
 import { api, commonError } from "../api.ts";
 import {
   Alert,
@@ -31,6 +32,8 @@ type Segment = (typeof segments)[number]["value"];
 type Keys = Record<ManifestKind, Manifest>;
 type UpgradeInput = { kind: Exclude<ManifestKind, "worlds">; key: string; bundle: Bundle };
 type UpgradeResult = Omit<UpgradeInput, "bundle"> & { bundle?: Bundle; reason?: string };
+type LegacyPack = PackReference & { label: string; legacy: true };
+type CatalogResource = Bundle | ResourcePack | LegacyPack;
 
 export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
   const [segment, setSegment] = useState<Segment>("plugins");
@@ -41,7 +44,15 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
     const manifests = Object.fromEntries(
       manifestKinds.map((kind) => [kind, jsonFile<Manifest>(draft.files, `${kind}.json`) ?? { schema_version: 1, artifacts: {} }]),
     ) as Keys;
-    const packs = jsonFile<ResourcePacks>(draft.files, "resourcepacks.json")?.packs ?? {};
+    const registered = jsonFile<ResourcePacks>(draft.files, "resourcepacks.json")?.packs ?? {};
+    const packs: Record<string, ResourcePack | LegacyPack> = { ...registered };
+    const registeredByRef = new Map<string, string[]>();
+    for (const [key, pack] of Object.entries(registered)) {
+      const reference = packReferenceKey(pack);
+      const keys = registeredByRef.get(reference);
+      if (keys) keys.push(key);
+      else registeredByRef.set(reference, [key]);
+    }
     const references = new Map<string, string[]>();
     for (const path of Object.keys(draft.files)) {
       const match = /^servers\/([A-Za-z0-9_-]+)\.json$/.exec(path);
@@ -60,10 +71,17 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
         for (const item of server[kind] ?? []) add(kind, findArtifactKey(item.id, item.version, server.core.minecraft_version, manifests[kind]));
       }
       if (server.world?.mode === "template") add("worlds", server.world.id);
-      const url = server.properties?.["resource-pack"];
-      const sha1 = server.properties?.["resource-pack-sha1"];
-      for (const [id, pack] of Object.entries(packs)) {
-        if (pack.url === url && pack.sha1 === sha1) add("resourcepacks", id);
+      const pack = readPackReference(server.properties ?? undefined);
+      if (!pack) continue;
+      const reference = packReferenceKey(pack);
+      const registeredKeys = registeredByRef.get(reference);
+      if (registeredKeys) {
+        for (const key of registeredKeys) add("resourcepacks", key);
+      } else {
+        const key = `legacy:${reference}`;
+        const filename = new URL(pack.url).pathname.split("/").at(-1);
+        packs[key] ??= { ...pack, legacy: true, label: filename || match[1] };
+        add("resourcepacks", key);
       }
     }
     return { manifests, packs, references };
@@ -75,9 +93,11 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
     count: Object.keys(item.value === "resourcepacks" ? packs : manifests[item.value].artifacts).length,
   }));
 
-  const rows = Object.entries(segment === "resourcepacks" ? packs : manifests[segment].artifacts)
-    .filter(([key]) => key.toLowerCase().includes(query.toLowerCase()))
-    .sort(([a], [b]) => a.localeCompare(b));
+  const entries: Record<string, CatalogResource> = segment === "resourcepacks" ? packs : manifests[segment].artifacts;
+  const label = (key: string, resource: CatalogResource) => "legacy" in resource ? resource.label : key;
+  const rows = Object.entries(entries)
+    .filter(([key, resource]) => label(key, resource).toLowerCase().includes(query.toLowerCase()))
+    .sort(([a, first], [b, second]) => label(a, first).localeCompare(label(b, second)));
 
   return (
     <section className="grid gap-5">
@@ -124,7 +144,10 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
                 const users = references.get(`${segment}:${key}`) ?? [];
                 return (
                   <tr key={key} className="align-top transition-colors hover:bg-accent/40">
-                    <td className="px-4 py-3 font-mono font-medium text-foreground">{key}</td>
+                    <td className="px-4 py-3 font-mono font-medium text-foreground">
+                      {label(key, resource)}
+                      {"legacy" in resource && <span className="mt-1 block text-xs font-sans text-muted-foreground">未登记</span>}
+                    </td>
                     <td className="px-4 py-3">
                       <ResourceSources resource={resource} />
                     </td>
@@ -179,7 +202,7 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
   );
 }
 
-function ResourceSources({ resource }: { resource: Bundle | ResourcePack }) {
+function ResourceSources({ resource }: { resource: CatalogResource }) {
   if ("url" in resource) {
     return (
       <a className="inline-flex items-center gap-1 break-all font-mono text-xs text-foreground hover:underline" href={resource.url} target="_blank" rel="noreferrer">
@@ -219,13 +242,13 @@ function ResourceSources({ resource }: { resource: Bundle | ResourcePack }) {
   );
 }
 
-function ResourceHashes({ resource }: { resource: Bundle | ResourcePack }) {
+function ResourceHashes({ resource }: { resource: CatalogResource }) {
   const hashes =
     "files" in resource
       ? resource.files.flatMap((file) => (file.sha256 ? [["SHA-256", file.sha256]] : file.sha512 ? [["SHA-512", file.sha512]] : []))
       : [
-          ["SHA-1", resource.sha1],
-          ["SHA-256", resource.sha256],
+          ...(resource.sha1 ? [["SHA-1", resource.sha1]] : []),
+          ...("sha256" in resource ? [["SHA-256", resource.sha256]] : []),
         ];
   if (!hashes.length) return <span className="text-xs text-muted-foreground">未锁定</span>;
   return (

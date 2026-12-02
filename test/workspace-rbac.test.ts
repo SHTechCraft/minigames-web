@@ -4,13 +4,15 @@ import app from "../worker/index.ts";
 import type * as IdentityModule from "../worker/identity.ts";
 
 const mocks = vi.hoisted(() => ({
-  access: vi.fn(), snapshot: vi.fn(), submit: vi.fn(), approve: vi.fn(),
+  access: vi.fn(), snapshot: vi.fn(), file: vi.fn(), submit: vi.fn(), approve: vi.fn(),
 }));
 vi.mock("../worker/identity.ts", async (original) => ({
   ...await original<typeof IdentityModule>(), accessForAccount: mocks.access,
 }));
 vi.mock("../worker/release-workspace.ts", () => ({
   workspaceSnapshot: mocks.snapshot,
+  workspaceFile: mocks.file,
+  workspaceChangeFile: vi.fn(),
   submitWorkspaceChange: mocks.submit,
   approveWorkspaceChange: mocks.approve,
   workspaceChange: vi.fn(), workspaceChanges: vi.fn(), closeWorkspaceChange: vi.fn(), rollbackWorkspaceChange: vi.fn(),
@@ -47,8 +49,15 @@ describe("database workspace permissions", () => {
 
   it("lets an MUA viewer read but never submit, upload, approve or dispatch a production update", async () => {
     access(true);
-    mocks.snapshot.mockResolvedValue({ revision: id, files: {}, readOnly: [] });
+    mocks.snapshot.mockResolvedValue({ revision: id, version: "1.0.0", files: {}, attachments: {} });
     expect((await request("/api/snapshot")).status).toBe(200);
+    mocks.file.mockResolvedValue({ text: "name: Lobby" });
+    const path = `/api/snapshot/file?revision=${id}&path=files%2FLobby%2Fconfig.yml`;
+    expect(await (await request(path)).json()).toEqual({ text: "name: Lobby" });
+    access(false);
+    expect((await request(path)).status).toBe(403);
+    expect(mocks.file).toHaveBeenCalledTimes(1);
+    access(true);
     for (const [path, body] of [
       ["/api/changes", draft],
       [`/api/changes/${id}/approve`, {}],
@@ -73,8 +82,11 @@ describe("database workspace permissions", () => {
 
     access(true, false, true);
     expect((await request("/api/changes", draft)).status).toBe(403);
-    expect((await request(`/api/changes/${id}/approve`, {})).status).toBe(200);
-    expect(mocks.approve).toHaveBeenCalledWith(env, id, actor);
+    mocks.approve.mockResolvedValue({ ok: true, version: "1.0.1" });
+    expect(await (await request(`/api/changes/${id}/approve`, {})).json()).toEqual({ ok: true, version: "1.0.1" });
+    expect(mocks.approve).toHaveBeenCalledWith(env, id, actor, "patch");
+    expect((await request(`/api/changes/${id}/approve`, { bump: "1.2.3" })).status).toBe(400);
+    expect(mocks.approve).toHaveBeenCalledTimes(1);
 
     access(false);
     expect((await request("/api/snapshot")).status).toBe(403);

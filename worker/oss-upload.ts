@@ -122,7 +122,7 @@ export async function putCasJar(env: OssUploadEnv, objectKey: string, path: stri
 export async function getCasText(env: OssUploadEnv, objectKey: string, expectedDigest: string, size: number): Promise<string | undefined> {
   checkTarget({ profileName: "cas", objectKey });
   const { client, bucket } = storage(env, "cas");
-  const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: storageKey(objectKey) }));
+  const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: storageKey(objectKey) }), { abortSignal: AbortSignal.timeout(15_000) });
   if (!result.Body || result.ContentLength !== size) throw new HTTPException(502, { message: "配置文本对象大小不符" });
   const bytes = await result.Body.transformToByteArray();
   if (createHash("sha256").update(bytes).digest("hex") !== expectedDigest) throw new HTTPException(502, { message: "配置文本对象校验失败" });

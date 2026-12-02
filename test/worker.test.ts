@@ -160,7 +160,7 @@ describe("Hono session boundary", () => {
 describe("runtime boundary", () => {
   it("keeps status available and refuses mutations without the host agent", async () => {
     const status = await runtime.request("https://panel.test/prod/status", {}, {});
-    expect(await status.json()).toEqual({ connected: false, release_ready: false, target_revision: null });
+    expect(await status.json()).toEqual({ connected: false, release_ready: false, target_revision: null, target_version: null, applied_version: null });
     const body = JSON.stringify({ expected_revision: "11111111-1111-4111-8111-111111111111" });
     expect((await runtime.request("https://panel.test/prod/update", { method: "POST", body }, {})).status).toBe(503);
     expect((await runtime.request("https://panel.test/dev/status", {}, {})).status).toBe(404);

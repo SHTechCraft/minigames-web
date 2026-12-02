@@ -25,6 +25,7 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
   PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS?: string;
   S3_SIGNER_BASE_URL?: string;
   S3_SIGNER_API_KEY?: string;
+  S3_SIGNER_PROFILE?: string;
   HOST_AGENT_URL?: string;
   HOST_AGENT_TOKEN?: string;
   CF_ACCESS_CLIENT_ID?: string;

@@ -47,3 +47,21 @@ export async function productionTarget(env: ReleaseViewerEnv): Promise<string | 
     await client?.end().catch(() => undefined);
   }
 }
+
+const releaseVersionsSchema = z.strictObject({
+  target_revision: z.uuid().nullable(),
+  target_version: z.string().regex(/^\d+\.\d+\.\d+$/).nullable(),
+  applied_version: z.string().regex(/^\d+\.\d+\.\d+$/).nullable(),
+});
+
+export async function productionVersions(env: ReleaseViewerEnv, applied: unknown) {
+  if (!hasReleaseViewer(env)) return undefined;
+  let client: Client | undefined;
+  try {
+    client = releaseClient(env, "VIEW");
+    await client.connect();
+    const result = await client.query("SELECT * FROM release.workspace_versions($1::uuid)", [z.uuid().safeParse(applied).data ?? null]);
+    return releaseVersionsSchema.parse(result.rows[0]);
+  } catch { return undefined; }
+  finally { await client?.end().catch(() => undefined); }
+}

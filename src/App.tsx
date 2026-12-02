@@ -108,10 +108,9 @@ function Workspace({
         <div className="flex flex-wrap items-center gap-2.5">
           <div
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 font-mono text-xs text-muted-foreground"
-            title={snapshot.revision}
           >
             <FileCodeIcon className="size-3.5 text-foreground" />
-            <span>版本 {snapshot.revision.slice(0, 8)}</span>
+            <span>{snapshot.version ? `版本 ${snapshot.version}` : "未发布"}</span>
           </div>
           <Button variant="ghost" size="sm" disabled={size > 0} onClick={refresh}>
             <RefreshIcon className="size-3.5" />

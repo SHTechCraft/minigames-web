@@ -242,17 +242,18 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
             }
           />
         ) : (
-          <div className="space-y-4">
-            <header className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-mono text-xl font-semibold">{current.id}</h2>
+          <ServerEditor
+            key={current.id}
+            id={current.id}
+            definition={current.value}
+            draft={draft}
+            readOnly
+            actions={
               <Button variant="outline" size="sm" onClick={() => setDialog("logs")}>
                 <TerminalIcon className="size-3.5" />生产日志
               </Button>
-            </header>
-            <Card>
-              <pre className="overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{jsonText(current.value)}</pre>
-            </Card>
-          </div>
+            }
+          />
         )
         ) : selected.startsWith("external:") ? (
           <External id={selected.slice(9)} entries={external} />

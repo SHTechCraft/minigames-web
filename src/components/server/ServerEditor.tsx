@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { GameVoting, Manifest, ResourceFile, ResourcePack, ResourcePacks, ServerDefinition } from "../../../shared/schema.ts";
 import { editablePath, findArtifactKey, version as versionSchema } from "../../../shared/schema.ts";
 import { unknownPlaceholders } from "../../../shared/mc-text.ts";
+import { findRegisteredPack, readPackReference } from "../../../shared/resource-pack-references.ts";
 import { jsonFile, jsonText, type Draft } from "../../store/draft.ts";
 import {
   Alert,
@@ -28,7 +29,7 @@ import ResourceResolverDialog from "../ResourceResolverDialog.tsx";
 import WorldDropzone from "../WorldDropzone.tsx";
 import GameVotingPreview from "./GameVotingPreview.tsx";
 
-type Props = { id: string; definition: ServerDefinition; draft: Draft; actions: ReactNode };
+type Props = { id: string; definition: ServerDefinition; draft: Draft; actions: ReactNode; readOnly?: boolean };
 type Tab = "runtime" | "components" | "world" | "lobby" | "files";
 const copy = <T,>(value: T): T => structuredClone(value);
 const lines = (value?: string[]) => (value ?? []).join("\n");
@@ -58,8 +59,8 @@ const soloStartupOptions = [
   { value: "always", label: "常驻运行" },
 ];
 
-export default function ServerEditor({ id, definition, draft, actions }: Props) {
-  const [tab, setTab] = useState<Tab>("runtime");
+export default function ServerEditor({ id, definition, draft, actions, readOnly = false }: Props) {
+  const [tab, setTab] = useState<Tab>(readOnly ? "files" : "runtime");
   const [resolver, setResolver] = useState<"plugins" | "mods" | null>(null);
   const save = (next: ServerDefinition, extra: Record<string, string | null> = {}) =>
     draft.patch({ [`servers/${id}.json`]: jsonText(next), ...extra });
@@ -125,7 +126,7 @@ export default function ServerEditor({ id, definition, draft, actions }: Props) 
       <Tabs<Tab>
         value={tab}
         onChange={setTab}
-        options={[
+        options={readOnly ? [{ value: "files", label: "配置文件" }] : [
           { value: "runtime", label: "运行参数" },
           { value: "components", label: componentKind === "mods" ? "模组" : "插件", count: componentCount },
           { value: "world", label: "世界与材质包" },
@@ -134,11 +135,11 @@ export default function ServerEditor({ id, definition, draft, actions }: Props) 
         ]}
       />
 
-      {tab === "runtime" && <Runtime definition={definition} update={update} switchCore={switchCore} />}
-      {tab === "components" && <Components draft={draft} definition={definition} onResolve={setResolver} update={update} />}
-      {tab === "world" && <World id={id} definition={definition} draft={draft} save={save} />}
-      {tab === "lobby" && <Lobby id={id} game={definition.gamevoting} update={update} />}
-      {tab === "files" && <Files id={id} definition={definition} draft={draft} save={save} />}
+      {!readOnly && tab === "runtime" && <Runtime definition={definition} update={update} switchCore={switchCore} />}
+      {!readOnly && tab === "components" && <Components draft={draft} definition={definition} onResolve={setResolver} update={update} />}
+      {!readOnly && tab === "world" && <World id={id} definition={definition} draft={draft} save={save} />}
+      {!readOnly && tab === "lobby" && <Lobby id={id} game={definition.gamevoting} update={update} />}
+      {tab === "files" && <Files id={id} definition={definition} draft={draft} save={save} canEdit={!readOnly} />}
       {resolver && (
         <ResourceResolverDialog
           loader={loader}
@@ -565,9 +566,9 @@ function World({
   const world = definition.world;
   const worldId = world && world.mode !== "generated" ? world.id : id;
   const defaultPaths = [...new Set([definition.properties?.["level-name"] ?? "world", "world_nether", "world_the_end"])];
-  const packId = Object.keys(packs.packs).find(
-    (key) => packs.packs[key].url === definition.properties?.["resource-pack"] && packs.packs[key].sha1 === definition.properties?.["resource-pack-sha1"],
-  );
+  const packReference = readPackReference(definition.properties);
+  const packId = packReference && findRegisteredPack(packs.packs, packReference);
+  const unregistered = !!packReference && !packId;
 
   function bind(pack?: ResourcePack, change?: Record<string, string>) {
     save(
@@ -594,9 +595,12 @@ function World({
   }, [worlds.artifacts, world]);
 
   const packOptions = useMemo(() => {
-    const emptyLabel = definition.properties?.["resource-pack"] && !packId ? "现有外部链接" : "未绑定";
-    return [{ value: "", label: emptyLabel }, ...Object.keys(packs.packs).sort().map((key) => ({ value: key, label: key }))];
-  }, [packs.packs, definition.properties, packId]);
+    return [
+      ...(unregistered ? [{ value: "__existing", label: "现有外部链接" }] : []),
+      { value: "", label: "未绑定" },
+      ...Object.keys(packs.packs).sort().map((key) => ({ value: key, label: key })),
+    ];
+  }, [packs.packs, unregistered]);
 
   return (
     <div className="grid gap-5 xl:grid-cols-2">
@@ -667,7 +671,14 @@ function World({
       <Card className="grid content-start gap-4">
         <CardHeader title="材质包" description="绑定资源库材质包或直接上传新 ZIP 自动生成永久链接" className="mb-0" />
         <Field label="绑定材质包">
-          <Select className="font-mono" value={packId ?? ""} options={packOptions} onValueChange={(nextKey) => bind(packs.packs[nextKey])} />
+          <Select
+            className="font-mono"
+            value={unregistered ? "__existing" : packId ?? ""}
+            options={packOptions}
+            onValueChange={(nextKey) => {
+              if (nextKey !== "__existing") bind(packs.packs[nextKey]);
+            }}
+          />
         </Field>
         {packId && (
           <div className="rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs text-muted-foreground break-all">
@@ -806,14 +817,17 @@ function Files({
   definition,
   draft,
   save,
+  canEdit,
 }: {
   id: string;
   definition: ServerDefinition;
   draft: Draft;
   save: (n: ServerDefinition, extra?: Record<string, string | null>) => void;
+  canEdit: boolean;
 }) {
   const paths = useMemo(() => {
-    const all = [...Object.keys(draft.files), ...draft.snapshot.readOnly];
+    const all = [...new Set([...Object.keys(draft.snapshot.attachments), ...Object.keys(draft.files)])]
+      .filter((path) => draft.changes[path] !== null);
     return (definition.files ?? []).map((layer) => {
       const prefix = `files/${layer.source}`;
       const target = layer.target && layer.target !== "." ? layer.target + "/" : "";
@@ -828,18 +842,19 @@ function Files({
           }),
       };
     });
-  }, [draft.files, draft.snapshot.readOnly, definition.files]);
+  }, [draft.changes, draft.files, draft.snapshot.attachments, definition.files]);
 
   const [selected, setSelected] = useState("");
   const [layer, setLayer] = useState(definition.files?.[0]?.source ?? id);
   const [name, setName] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [loadedPath, setLoadedPath] = useState("");
 
   const entry = paths.flatMap((group) => group.entries).find((file) => file.path === selected);
   const included = !!entry && (definition.render_files ?? []).includes(entry.target);
-  const editable = !!entry && Object.hasOwn(draft.files, entry.path);
+  const textFile = !!entry && (draft.snapshot.attachments[entry.path]?.editable ?? Object.hasOwn(draft.files, entry.path));
   const newPath = `files/${layer}/${name.trim()}`;
-  const canAdd = name.trim() && editablePath(newPath) && !Object.hasOwn(draft.files, newPath) && !draft.snapshot.readOnly.includes(newPath);
+  const canAdd = canEdit && name.trim() && editablePath(newPath) && !Object.hasOwn(draft.files, newPath) && !draft.snapshot.attachments[newPath];
 
   const layerOptions = paths.length ? paths.map(({ layer: item }) => ({ value: item.source, label: item.source })) : [{ value: id, label: id }];
 
@@ -871,6 +886,7 @@ function Files({
                         aria-current={active ? "true" : undefined}
                         onClick={() => {
                           setSelected(file.path);
+                          setLoadedPath(!draft.snapshot.attachments[file.path] && typeof draft.changes[file.path] === "string" ? file.path : "");
                           setConfirm(false);
                         }}
                         className={cn(
@@ -891,29 +907,31 @@ function Files({
           )}
         </div>
 
-        <div className="grid gap-2.5 border-t border-border pt-4">
-          <Field label="目标配置层">
-            <Select className="font-mono text-xs" value={layer} options={layerOptions} onValueChange={setLayer} />
-          </Field>
-          <Field label="新增文件路径">
-            <Input className="font-mono text-xs" placeholder="plugins/config.yml" value={name} onChange={(event) => setName(event.target.value)} />
-          </Field>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!canAdd}
-            onClick={() => {
-              const files = definition.files ?? [];
-              if (files.length) draft.patch({ [newPath]: "" });
-              else save({ ...definition, files: [{ source: layer, target: "." }] }, { [newPath]: "" });
-              setSelected(newPath);
-              setName("");
-            }}
-          >
-            <PlusIcon className="size-3.5" />
-            <span>新增文件</span>
-          </Button>
-        </div>
+        {canEdit && (
+          <div className="grid gap-2.5 border-t border-border pt-4">
+            <Field label="目标配置层">
+              <Select className="font-mono text-xs" value={layer} options={layerOptions} onValueChange={setLayer} />
+            </Field>
+            <Field label="新增文件路径">
+              <Input className="font-mono text-xs" placeholder="plugins/config.yml" value={name} onChange={(event) => setName(event.target.value)} />
+            </Field>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canAdd}
+              onClick={() => {
+                const files = definition.files ?? [];
+                if (files.length) draft.patch({ [newPath]: "" });
+                else save({ ...definition, files: [{ source: layer, target: "." }] }, { [newPath]: "" });
+                setSelected(newPath);
+                setName("");
+              }}
+            >
+              <PlusIcon className="size-3.5" />
+              <span>新增文件</span>
+            </Button>
+          </div>
+        )}
       </Card>
 
       <Card className="min-w-0">
@@ -924,7 +942,7 @@ function Files({
                 <FileCodeIcon className="size-4 shrink-0 text-muted-foreground" />
                 <code className="break-all text-xs font-medium text-foreground">{entry.target}</code>
               </div>
-              {editable && (
+              {canEdit && textFile && loadedPath === entry.path && (
                 <div className="flex flex-wrap items-center gap-3">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                     <Switch
@@ -958,16 +976,17 @@ function Files({
                 </div>
               )}
             </header>
-            {editable ? (
-              <CodeEditor
+            {textFile ? (
+              <SelectedFile
                 key={entry.path}
+                draft={draft}
                 path={entry.path}
-                text={draft.files[entry.path]}
                 rendered={included}
-                onChange={(value) => draft.patch({ [entry.path]: value })}
+                canEdit={canEdit}
+                onLoaded={setLoadedPath}
               />
             ) : (
-              <Alert tone="neutral">此文件为只读二进制或受保护配置，无法在线编辑。</Alert>
+              <Alert tone="neutral">此文件为只读二进制或受保护配置，无法在线打开。</Alert>
             )}
           </>
         ) : (
@@ -978,7 +997,100 @@ function Files({
   );
 }
 
-function CodeEditor({ text, rendered, path, onChange }: { text: string; rendered: boolean; path: string; onChange: (value: string) => void }) {
+function SelectedFile({
+  draft,
+  path,
+  rendered,
+  canEdit,
+  onLoaded,
+}: {
+  draft: Draft;
+  path: string;
+  rendered: boolean;
+  canEdit: boolean;
+  onLoaded: (path: string) => void;
+}) {
+  const changed = draft.changes[path];
+  const immediate = typeof changed === "string" ? changed : draft.snapshot.files[path];
+  const [text, setText] = useState<string | undefined>(immediate);
+  const [error, setError] = useState("");
+  const [generation, setGeneration] = useState(0);
+  const latest = useRef(immediate ?? "");
+  const needsBase = !!draft.snapshot.attachments[path];
+  const [baseLoaded, setBaseLoaded] = useState(!needsBase);
+  const loadingBase = useRef(false);
+
+  useEffect(() => {
+    if (immediate !== undefined) {
+      if (!needsBase) onLoaded(path);
+      return;
+    }
+    const controller = new AbortController();
+    setError("");
+    void draft.baseText(path, controller.signal).then((value) => {
+      if (!controller.signal.aborted) {
+        setText(value);
+        setBaseLoaded(true);
+        onLoaded(path);
+      }
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "请求失败");
+    });
+    return () => controller.abort();
+  }, [draft, generation, immediate, needsBase, onLoaded, path]);
+
+  const current = text;
+  if (current === undefined) {
+    return (
+      <div className="grid justify-items-start gap-2">
+        {error && <Alert tone="danger">{error}</Alert>}
+        <Button variant="outline" size="sm" disabled={!error} onClick={() => setGeneration((value) => value + 1)}>
+          {error ? "重试" : "加载中…"}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <CodeEditor
+      path={path}
+      text={current}
+      rendered={rendered}
+      readOnly={!canEdit}
+      onChange={(value) => {
+        setText(value);
+        latest.current = value;
+        if (baseLoaded) {
+          draft.patch({ [path]: value });
+          return;
+        }
+        if (loadingBase.current) return;
+        loadingBase.current = true;
+        void draft.baseText(path).then(() => {
+          setBaseLoaded(true);
+          onLoaded(path);
+          draft.patch({ [path]: latest.current });
+        }).catch((cause) => {
+          loadingBase.current = false;
+          setError(cause instanceof Error ? cause.message : "请求失败");
+        });
+      }}
+    />
+  );
+}
+
+function CodeEditor({
+  text,
+  rendered,
+  path,
+  onChange,
+  readOnly = false,
+}: {
+  text: string;
+  rendered: boolean;
+  path: string;
+  onChange: (value: string) => void;
+  readOnly?: boolean;
+}) {
   const preview = useRef<HTMLPreElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
   const warnings = rendered ? unknownPlaceholders(text) : [];
@@ -1032,6 +1144,7 @@ function CodeEditor({ text, rendered, path, onChange }: { text: string; rendered
             spellCheck={false}
             wrap="off"
             value={text}
+            readOnly={readOnly}
             onScroll={(event) => {
               const { scrollTop, scrollLeft } = event.currentTarget;
               if (preview.current) {

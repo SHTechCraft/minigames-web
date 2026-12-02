@@ -10,9 +10,11 @@ export type Draft = {
   errors: string[];
   patch: (changes: FileChanges) => void;
   discard: () => void;
+  baseText: (path: string, signal?: AbortSignal) => Promise<string | undefined>;
   storageError?: string;
 };
 const storageKey = "shtc:draft";
+const fileCache = new Map<string, string>();
 
 export function jsonFile<T>(files: Snapshot["files"], path: string): T | undefined {
   const text = files[path];
@@ -52,14 +54,31 @@ export function useDraft(snapshot: Snapshot, accountId: string): Draft {
     }
     return next;
   }, [changes, snapshot.files]);
-  const errors = useMemo(() => validateSnapshot(files, snapshot.readOnly), [files, snapshot.readOnly]);
+  const readOnly = Object.entries(snapshot.attachments)
+    .filter(([, file]) => !file.editable)
+    .map(([path]) => path);
+  const errors = useMemo(() => validateSnapshot(files, readOnly), [files, readOnly.join("\n")]);
+  const cached = (path: string) => snapshot.files[path] ?? fileCache.get(`${snapshot.revision}\0${path}`);
   return {
     snapshot, changes, files, errors, storageError,
+    async baseText(path, signal) {
+      const existing = cached(path);
+      if (existing !== undefined) return existing;
+      if (!snapshot.attachments[path]?.editable) return undefined;
+      const response = await fetch(`/api/snapshot/file?revision=${encodeURIComponent(snapshot.revision)}&path=${encodeURIComponent(path)}`, { signal });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(result?.error || `请求失败（${response.status}）`);
+      }
+      const { text } = await response.json() as { text: string };
+      fileCache.set(`${snapshot.revision}\0${path}`, text);
+      return text;
+    },
     patch(batch) {
       setChanges((prev) => {
         const next = { ...prev };
         for (const [path, value] of Object.entries(batch)) {
-          if ((snapshot.files[path] ?? null) === value) delete next[path];
+          if ((cached(path) ?? null) === value) delete next[path];
           else next[path] = value;
         }
         return next;

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Bindings } from "./session.ts";
 import { forward, serviceUrl } from "./services.ts";
 import { archivedLogs, archivedStatus } from "./telemetry.ts";
-import { productionTarget } from "./release-db.ts";
+import { productionTarget, productionVersions } from "./release-db.ts";
 
 const unavailable = "宿主机代理未连接";
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
@@ -25,19 +25,21 @@ async function request(env: Bindings, path: string, body?: unknown) {
 
 export const runtime = new Hono<{ Bindings: Bindings }>();
 runtime.get("/prod/status", async (c) => {
-  const [host, target] = await Promise.all([
-    request(c.env, "prod/status").catch((error: unknown) => {
-      if (!(error instanceof HTTPException) || error.status !== 503) throw error;
-      return undefined;
-    }),
-    productionTarget(c.env),
-  ]);
-  const release = { target_revision: target ?? null, release_ready: host?.release_mode === "postgresql" && target !== undefined };
+  const host = await request(c.env, "prod/status").catch((error: unknown) => {
+    if (!(error instanceof HTTPException) || error.status !== 503) throw error;
+    return undefined;
+  });
+  const archive = host ? undefined : await archivedStatus(c.env, "prod");
+  const versions = await productionVersions(c.env, host?.applied_revision ?? archive?.revision);
+  const release = {
+    target_revision: versions?.target_revision ?? null, target_version: versions?.target_version ?? null,
+    applied_version: versions?.applied_version ?? null,
+    release_ready: host?.release_mode === "postgresql" && versions !== undefined,
+  };
   if (host) return c.json({
     connected: true, ...release, applied_revision: host.applied_revision,
     players: host.players, servers: host.servers, update: host.update,
   });
-  const archive = await archivedStatus(c.env, "prod");
   return c.json({ ...release, connected: false, ...(archive && { archive }) });
 });
 runtime.post("/prod/update", async (c) => {

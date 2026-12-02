@@ -84,7 +84,7 @@ assets.post("/links", async (c) => {
       if (!(error instanceof HTTPException) || error.status !== 404) throw error;
     }
   }
-  const link = await signer(c.env, "", { profile: "packs", objectKey: storageKey(objectKey), validForSeconds: null, downloadFilename: objectKey.split("/")[1] + ".zip" });
-  if (!isUsableLink(link, c.env, objectKey)) throw new HTTPException(502, { message: "签名服务的 packs Profile 或链接配置不匹配" });
+  const link = await signer(c.env, "", { profile: c.env.S3_SIGNER_PROFILE || "packs", objectKey: storageKey(objectKey), validForSeconds: null, downloadFilename: objectKey.split("/")[1] + ".zip" });
+  if (!isUsableLink(link, c.env, objectKey)) throw new HTTPException(502, { message: "签名服务的 Profile 或链接配置不匹配" });
   return c.json({ id: link.id, url: link.downloadUrl }, 201);
 });

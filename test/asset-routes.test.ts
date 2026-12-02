@@ -59,6 +59,14 @@ describe("OSS and s3-signer integration", () => {
     expect(JSON.parse(String(request?.body))).toEqual({ profile: "packs", objectKey: "shtechcraft/" + objectKey, validForSeconds: null, downloadFilename: "Lobby.zip" });
   });
 
+  it("creates the link with the configured OSS profile", async () => {
+    head();
+    const signerFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ link }, { status: 201 }));
+    const response = await assets.request("/links", json({ objectKey, contentLength: 10 }), { ...env, S3_SIGNER_PROFILE: "OSCA" });
+    expect(response.status).toBe(201);
+    expect(JSON.parse(String(signerFetch.mock.calls[0]?.[1]?.body)).profile).toBe("OSCA");
+  });
+
   it("reuses an existing matching permanent short link", async () => {
     head();
     const signerFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ link }));

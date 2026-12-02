@@ -54,16 +54,27 @@ MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小
 - `packs` 和 `cas` 可以使用同一个私有 Bucket。实际 S3 对象位于 `shtechcraft/packs/` 和 `shtechcraft/cas/`，发布清单保存相对于 `shtechcraft/` 的键。使用支持 S3 路径风格的端点时，将两个 Profile 的 `FORCE_PATH_STYLE` 都设为 `true`。
 - Bucket 的 CORS 仅允许面板域名的 `PUT`，允许预签名所需请求头，并暴露响应头 `ETag`，用于完成分片。
 - OSS 权限需让 `HeadObject` 能区分「对象不存在」与「没有权限」；`403` 不会作为可上传处理。两个 Bucket 可配置清理未完成分片的生命周期规则。分片完成前会再检查同键对象，但不能依赖 OSS S3 兼容接口提供原子条件完成。
-- s3-signer：建立指向材质包 Bucket 的 `packs` Profile，地址、地区和路径风格与 Web 一致，生成仅绑定该 Profile 的 `s3s_…` API Key。`S3_SIGNER_BASE_URL` 填 **App 域名**，不是下载域名。上传完成后 Web 调 `/api/v1/links` 为 `shtechcraft/packs/` 下的对象创建不限时、不限次数的下载链接；草稿或目录中已记录的同版本链接会先验证再复用。
+- s3-signer：使用与 Web 的材质包 Bucket、端点、地区、路径风格一致的 Profile。默认 `packs`，使用其他名称或 UUID 时设置 `S3_SIGNER_PROFILE`。生成绑定此 Profile 的 `s3s_…` API Key；`S3_SIGNER_BASE_URL` 填 **App 域名**，不是下载域名。Web 调 `/api/v1/links` 生成永久下载链接，并优先复用已验证的同版本短链。
+- 子服已绑定但未登记的旧材质包会在资源库标记「未登记」。读取绑定不访问旧下载地址、不改链接，也不会把旧包算作私有 OSS 已迁移。
+- 批量迁移：将现有发布配置导出为 JSON（仅作迁移输入），在具备 Web OSS 与 s3-signer 环境变量的进程中运行：
+
+  ```sh
+  node ops/release/migrate-resource-packs.mjs prepare --input configs.json --state packs-state.json --work-dir pack-work --prefer-oss true
+  node ops/release/migrate-resource-packs.mjs publish --input configs.json --state packs-state.json --output configs.updated.json
+  ```
+
+  脚本核对 ZIP、哈希和永久链接，保留 `packs-state.json` 可续跑。SHA-1 不符会停止；先核对来源，不要直接跳过。`configs.updated.json` 是待审批配置，不会修改当前发布或删除原包。工作目录和输出包含现网配置，须限制访问。
 
 ### 生产发布
 
 PostgreSQL 保存不可变候选、审批记录和已批准目标；签名进程把短时链接写回数据库，Scheduler 按链接从 OSS 直下。没有测试服、额外端口或 Dev 审批前置。
 
+子服核心、JVM 内存和属性，以及核心、插件、模组、地图和材质包清单，分别存入 PostgreSQL 关系表。升级事务逐个版本验证还原出的配置与旧数据一致，才移除旧 JSONB 快照列。配置文件正文仍在 OSS，打开文件或审阅单个差异时才下载。Web 和 Scheduler 的读取接口保持兼容。
+
 1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。分别为 `minigames_release_prod`（游戏机）、`minigames_release_signer`、`minigames_release_viewer`、`minigames_release_submitter` 和 `minigames_release_approver` 设置独立的凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
 2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。独立运行 `pnpm start:release-signer`（也可用相同镜像运行 `node worker/release-signer-node.ts`），使用 `MINIGAMES_RELEASE_SIGNER_DB_URL` 或 `_FILE`，以及仅能下载 CAS 对象的凭据。连接串文件权限为 `0600`。
 3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
-4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。后续配置在 Web 编辑并提交，提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
+4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。Web 默认末位加一，也可选中位或首位加一，较低位归零。提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
 5. 按游戏仓文档启用 `MINIGAMES_RELEASE_DB_URL` 或 `_FILE`。游戏内 `/network update`、或（已连接 Host Agent 时）Web 的「触发生产服更新」均只应用 PostgreSQL 中已批准的 UUID。不要在批准首个目标之前停掉旧配置。
 
 ### Docker

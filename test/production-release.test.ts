@@ -4,7 +4,11 @@ import { runtime } from "../worker/runtime.ts";
 const db = vi.hoisted(() => ({ target: null as string | null, unavailable: false }));
 vi.mock("pg", () => ({ Client: class {
   async connect() { if (db.unavailable) throw new Error("unavailable"); }
-  async query() { return { rows: [{ revision: db.target }] }; }
+  async query(sql: string) {
+    return { rows: [sql.includes("workspace_versions")
+      ? { target_revision: db.target, target_version: "1.2.0", applied_version: "1.1.1" }
+      : { revision: db.target }] };
+  }
   async end() {}
 } }));
 
@@ -23,7 +27,10 @@ describe("production PostgreSQL release", () => {
   it("distinguishes the approved database target from the last complete revision", async () => {
     host();
     const res = await runtime.request(url + "status", {}, env);
-    expect(await res.json()).toEqual({ connected: true, release_ready: true, target_revision: target, applied_revision: old });
+    expect(await res.json()).toEqual({
+      connected: true, release_ready: true, target_revision: target, applied_revision: old,
+      target_version: "1.2.0", applied_version: "1.1.1",
+    });
   });
 
   it("never dispatches force, an old target, or an update to a Git-only host", async () => {

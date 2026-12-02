@@ -2,11 +2,13 @@ CREATE SCHEMA IF NOT EXISTS release;
 
 CREATE TABLE IF NOT EXISTS release.revisions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  configs jsonb NOT NULL CHECK (jsonb_typeof(configs) = 'object'),
-  objects jsonb NOT NULL CHECK (jsonb_typeof(objects) = 'object'),
   created_at timestamptz NOT NULL DEFAULT now(),
   created_by text NOT NULL CHECK (created_by <> '')
 );
+
+ALTER TABLE release.revisions ADD COLUMN IF NOT EXISTS version text;
+ALTER TABLE release.revisions DROP CONSTRAINT IF EXISTS revisions_version_check;
+ALTER TABLE release.revisions ADD CONSTRAINT revisions_version_check CHECK (version IS NULL OR version ~ '^[0-9]+\.[0-9]+\.[0-9]+$');
 
 CREATE TABLE IF NOT EXISTS release.targets (
   environment text PRIMARY KEY CHECK (environment = 'prod'),
@@ -45,6 +47,20 @@ CREATE TABLE IF NOT EXISTS release.target_audit (
 );
 ALTER TABLE release.target_audit ALTER COLUMN actor TYPE text;
 
+-- Preserve approval chronology while assigning stable display versions to existing releases.
+WITH approved AS (
+  SELECT r.id, row_number() OVER (ORDER BY coalesce(c.approved_at,a.changed_at,r.created_at),r.id) - 1 AS patch
+  FROM release.revisions r
+  LEFT JOIN release.prod_candidates c ON c.revision_id=r.id AND c.approved_at IS NOT NULL
+  LEFT JOIN LATERAL (SELECT min(changed_at) AS changed_at FROM release.target_audit WHERE revision_id=r.id) a ON true
+  WHERE c.revision_id IS NOT NULL OR a.changed_at IS NOT NULL
+     OR EXISTS (SELECT 1 FROM release.targets t WHERE t.revision_id=r.id)
+), numbered AS (
+  SELECT id, '1.0.' || patch AS version FROM approved
+)
+UPDATE release.revisions r SET version=n.version FROM numbered n WHERE r.id=n.id AND r.version IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS revisions_version_unique ON release.revisions(version) WHERE version IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS release.download_cache (
   revision_id uuid NOT NULL REFERENCES release.revisions(id) ON DELETE CASCADE,
   path text NOT NULL,
@@ -78,6 +94,18 @@ BEGIN
     WHERE path !~ '^((cores|mods|plugins|worlds|resourcepacks)\.json|servers/[A-Za-z0-9_-]+\.json)$'
        OR jsonb_typeof(body) IS DISTINCT FROM 'object'
   ) THEN RAISE EXCEPTION 'unsupported config path or body'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM jsonb_each(p_configs) AS c(path,body)
+    WHERE path ~ '^servers/[A-Za-z0-9_-]+\.json$' AND path <> 'servers/external-servers.json'
+      AND (jsonb_typeof(body->'core') IS DISTINCT FROM 'object'
+        OR coalesce(body->'core'->>'kind','') NOT IN ('paper','velocity','fabric')
+        OR jsonb_typeof(body->'memory') IS DISTINCT FROM 'object'
+        OR jsonb_typeof(body->'memory'->'initial_mib') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(body->'memory'->'maximum_mib') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(body->'plugins') IS DISTINCT FROM 'array'
+        OR jsonb_typeof(body->'mods') IS DISTINCT FROM 'array'
+        OR jsonb_typeof(body->'properties') IS DISTINCT FROM 'object')
+  ) THEN RAISE EXCEPTION 'invalid server definition'; END IF;
   FOR k, v IN SELECT * FROM jsonb_each(p_objects) LOOP
     IF length(k) > 1024 OR k !~ '^(files|depend)/[^/]+(/[^/]+)*$' OR k ~ '(^|/)\.\.?(/|$)' OR k ~ '[[:cntrl:]]' OR strpos(k, chr(92)) > 0 THEN
       RAISE EXCEPTION 'invalid object path';
@@ -108,59 +136,51 @@ END $$;
 
 DROP FUNCTION IF EXISTS release.publish(text,uuid,jsonb,jsonb,text,uuid);
 
-CREATE OR REPLACE FUNCTION release.submit_prod(p_revision_id uuid, p_configs jsonb, p_objects jsonb, p_base uuid) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE current_id uuid;
-BEGIN
-  PERFORM release.assert_revision(p_configs, p_objects);
-  SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR SHARE;
-  IF current_id IS DISTINCT FROM p_base THEN RAISE EXCEPTION 'production target moved'; END IF;
-  INSERT INTO release.revisions(id,configs,objects,created_by) VALUES(p_revision_id,p_configs,p_objects,session_user);
-  INSERT INTO release.prod_candidates(revision_id,base_revision_id,submitted_by) VALUES(p_revision_id,p_base,session_user);
-  RETURN p_revision_id;
-END $$;
 
 CREATE OR REPLACE FUNCTION release.approve_prod(p_revision_id uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE current_id uuid; proposal release.prod_candidates%ROWTYPE;
+DECLARE current_id uuid; current_version text; next_version text; proposal release.prod_candidates%ROWTYPE;
 BEGIN
   SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR UPDATE;
+  SELECT version INTO current_version FROM release.revisions WHERE id=current_id;
   SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
   IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
   IF proposal.submitted_by=session_user THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
   IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
+  IF current_version IS NULL THEN next_version := '1.0.0'; ELSE
+    next_version := split_part(current_version,'.',1) || '.' || split_part(current_version,'.',2) || '.' || (split_part(current_version,'.',3)::bigint + 1);
+  END IF;
+  UPDATE release.revisions SET version=next_version WHERE id=p_revision_id;
   UPDATE release.prod_candidates SET approved_by=session_user,approved_at=now() WHERE revision_id=p_revision_id;
   UPDATE release.targets SET revision_id=p_revision_id,base_revision_id=current_id,updated_at=now(),updated_by=session_user WHERE environment='prod';
   INSERT INTO release.target_audit(environment,revision_id,base_revision_id,actor) VALUES('prod',p_revision_id,current_id,session_user);
   RETURN p_revision_id;
 END $$;
 
-CREATE OR REPLACE FUNCTION release.submit_workspace(p_revision_id uuid, p_configs jsonb, p_objects jsonb, p_base uuid, p_actor text, p_title text) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE current_id uuid;
-BEGIN
-  IF p_actor IS NULL OR p_actor='' OR p_title IS NULL OR length(p_title) NOT BETWEEN 1 AND 120 THEN RAISE EXCEPTION 'invalid workspace submission'; END IF;
-  PERFORM release.assert_revision(p_configs,p_objects);
-  SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR SHARE;
-  IF current_id IS DISTINCT FROM p_base THEN RAISE EXCEPTION 'production target moved'; END IF;
-  INSERT INTO release.revisions(id,configs,objects,created_by) VALUES(p_revision_id,p_configs,p_objects,p_actor);
-  INSERT INTO release.prod_candidates(revision_id,base_revision_id,submitted_by,title) VALUES(p_revision_id,p_base,p_actor,p_title);
-  RETURN p_revision_id;
-END $$;
 
-CREATE OR REPLACE FUNCTION release.approve_workspace(p_revision_id uuid,p_actor text) RETURNS uuid
+DROP FUNCTION IF EXISTS release.approve_workspace(uuid,text);
+CREATE OR REPLACE FUNCTION release.approve_workspace(p_revision_id uuid,p_actor text,p_bump text DEFAULT 'patch') RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE current_id uuid; proposal release.prod_candidates%ROWTYPE;
+DECLARE current_id uuid; current_version text; next_version text; parts text[]; proposal release.prod_candidates%ROWTYPE;
 BEGIN
+  IF p_bump NOT IN ('major','minor','patch') THEN RAISE EXCEPTION 'invalid version bump'; END IF;
   SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR UPDATE;
+  SELECT version INTO current_version FROM release.revisions WHERE id=current_id;
   SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
   IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
   IF proposal.submitted_by=p_actor THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
   IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
+  parts := string_to_array(coalesce(current_version,'0.0.0'),'.');
+  next_version := CASE p_bump
+    WHEN 'major' THEN (parts[1]::bigint + 1) || '.0.0'
+    WHEN 'minor' THEN parts[1] || '.' || (parts[2]::bigint + 1) || '.0'
+    ELSE CASE WHEN current_version IS NULL THEN '1.0.0' ELSE parts[1] || '.' || parts[2] || '.' || (parts[3]::bigint + 1) END
+  END;
+  UPDATE release.revisions SET version=next_version WHERE id=p_revision_id;
   UPDATE release.prod_candidates SET approved_by=p_actor,approved_at=now() WHERE revision_id=p_revision_id;
   UPDATE release.targets SET revision_id=p_revision_id,base_revision_id=current_id,updated_at=now(),updated_by=p_actor WHERE environment='prod';
   INSERT INTO release.target_audit(environment,revision_id,base_revision_id,actor) VALUES('prod',p_revision_id,current_id,p_actor);
-  RETURN p_revision_id;
+  RETURN next_version;
 END $$;
 
 CREATE OR REPLACE FUNCTION release.close_own_workspace(p_revision_id uuid,p_actor text) RETURNS void
@@ -179,26 +199,26 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
 END $$;
 
-CREATE OR REPLACE FUNCTION release.workspace_current() RETURNS TABLE(id uuid,configs jsonb,objects jsonb)
+
+DROP FUNCTION IF EXISTS release.workspace_changes();
+CREATE OR REPLACE FUNCTION release.workspace_changes() RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz,version text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-  SELECT r.id,r.configs,r.objects FROM release.targets t JOIN release.revisions r ON r.id=t.revision_id WHERE t.environment='prod'
+  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at,r.version
+  FROM release.prod_candidates c JOIN release.revisions r ON r.id=c.revision_id ORDER BY c.submitted_at DESC,c.revision_id DESC LIMIT 100
 $$;
 
-CREATE OR REPLACE FUNCTION release.workspace_revision(p_id uuid) RETURNS TABLE(id uuid,configs jsonb,objects jsonb)
+DROP FUNCTION IF EXISTS release.workspace_change(uuid);
+CREATE OR REPLACE FUNCTION release.workspace_change(p_id uuid) RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz,base_revision_id uuid,revision_id uuid,version text,base_version text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-  SELECT r.id,r.configs,r.objects FROM release.revisions r WHERE r.id=p_id
+  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at,c.base_revision_id,c.revision_id,r.version,b.version
+  FROM release.prod_candidates c JOIN release.revisions r ON r.id=c.revision_id LEFT JOIN release.revisions b ON b.id=c.base_revision_id WHERE c.revision_id=p_id
 $$;
 
-CREATE OR REPLACE FUNCTION release.workspace_changes() RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz)
+CREATE OR REPLACE FUNCTION release.workspace_versions(p_applied uuid) RETURNS TABLE(target_revision uuid,target_version text,applied_version text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at
-  FROM release.prod_candidates c ORDER BY c.submitted_at DESC LIMIT 100
-$$;
-
-CREATE OR REPLACE FUNCTION release.workspace_change(p_id uuid) RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz,base_revision_id uuid,revision_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at,c.base_revision_id,c.revision_id
-  FROM release.prod_candidates c WHERE c.revision_id=p_id
+  SELECT t.revision_id,target.version,applied.version
+  FROM release.targets t LEFT JOIN release.revisions target ON target.id=t.revision_id
+  LEFT JOIN release.revisions applied ON applied.id=p_applied WHERE t.environment='prod'
 $$;
 
 CREATE OR REPLACE FUNCTION release.prod_target() RETURNS uuid
@@ -206,44 +226,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
   SELECT revision_id FROM release.targets WHERE environment='prod'
 $$;
 
-CREATE OR REPLACE FUNCTION release.review_prod_candidate(p_revision_id uuid) RETURNS jsonb
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-  SELECT jsonb_build_object('id',r.id,'base',c.base_revision_id,'submitted_by',c.submitted_by,
-                            'approved_by',c.approved_by,'configs',r.configs,'objects',r.objects)
-  FROM release.prod_candidates c JOIN release.revisions r ON r.id=c.revision_id
-  WHERE c.revision_id=p_revision_id
-$$;
-
-CREATE OR REPLACE FUNCTION release.current_release() RETURNS jsonb
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE result jsonb;
-BEGIN
-  SELECT jsonb_build_object('id',r.id::text,'configs',r.configs,'objects',r.objects) INTO result
-  FROM release.targets t JOIN release.revisions r ON r.id=t.revision_id
-  WHERE t.environment='prod' AND session_user='minigames_release_prod';
-  IF result IS NULL THEN RAISE EXCEPTION 'no current release for role'; END IF;
-  RETURN result;
-END $$;
-
-CREATE OR REPLACE FUNCTION release.request_downloads(p_revision uuid, p_paths jsonb) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
-DECLARE current_id uuid; bad boolean; result jsonb;
-BEGIN
-  IF jsonb_typeof(p_paths) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'paths must be a string array'; END IF;
-  IF jsonb_array_length(p_paths) > 50 OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_paths) e WHERE jsonb_typeof(e) <> 'string') THEN RAISE EXCEPTION 'paths must contain up to 50 strings'; END IF;
-  IF session_user <> 'minigames_release_prod' THEN RAISE EXCEPTION 'invalid release reader'; END IF;
-  SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR SHARE;
-  IF current_id IS NULL OR current_id IS DISTINCT FROM p_revision THEN RAISE EXCEPTION 'revision is not current'; END IF;
-  SELECT EXISTS(SELECT 1 FROM jsonb_array_elements_text(p_paths) p LEFT JOIN release.revisions r ON r.id=p_revision WHERE NOT r.objects ? p) INTO bad;
-  IF bad THEN RAISE EXCEPTION 'unknown object path'; END IF;
-  INSERT INTO release.download_requests(revision_id,path,object_key)
-    SELECT DISTINCT p_revision,p,r.objects->p->>'object_key' FROM jsonb_array_elements_text(p_paths) p JOIN release.revisions r ON r.id=p_revision
-    LEFT JOIN release.download_cache c ON c.revision_id=p_revision AND c.path=p AND c.expires_at > now()+interval '30 seconds'
-    WHERE c.path IS NULL ON CONFLICT (revision_id,path) DO UPDATE SET status='pending',available_at=now() WHERE release.download_requests.status='signing' AND release.download_requests.claimed_at < now()-interval '1 minute';
-  SELECT coalesce(jsonb_object_agg(p,jsonb_build_object('url',c.url,'expires_at',c.expires_at)), '{}'::jsonb) INTO result
-    FROM jsonb_array_elements_text(p_paths) p JOIN release.download_cache c ON c.revision_id=p_revision AND c.path=p AND c.expires_at > now()+interval '30 seconds';
-  RETURN result;
-END $$;
 
 CREATE OR REPLACE FUNCTION release.claim_downloads(p_limit integer DEFAULT 50) RETURNS TABLE(id bigint, object_key text)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, release AS $$

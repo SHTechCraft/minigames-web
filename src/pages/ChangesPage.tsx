@@ -2,9 +2,10 @@ import { createTwoFilesPatch } from "diff";
 import { useEffect, useState } from "react";
 import { api, commonError, useApi } from "../api";
 import type { PageProps } from "../contracts";
-import { Alert, Badge, Button, Card, Diff, EmptyState, Dialog, cn } from "../components/ui/index.tsx";
+import { Alert, Badge, Button, Card, Diff, EmptyState, Dialog, Select, cn } from "../components/ui/index.tsx";
 import { FileCodeIcon, LoaderIcon, RefreshIcon } from "../components/ui/icons.tsx";
 import { ArchiveBadge, type ArchivedStatus } from "../components/RuntimeLogs";
+import { nextReleaseVersion, type ReleaseBump } from "../../shared/release-version";
 
 type Change = {
   id: string;
@@ -12,16 +13,21 @@ type Change = {
   state: "pending" | "approved" | "closed";
   submittedBy: string;
   createdAt: string;
+  version: string | null;
 };
 type Detail = Change & {
-  files: { path: string; before: string | null; after: string | null }[];
+  files: { path: string; readable: boolean }[];
   canApprove: boolean;
   canClose: boolean;
   baseId: string | null;
+  baseVersion: string | null;
 };
+type FileDiff = { before: string | null; after: string | null };
 type Prod = {
   connected: boolean;
   release_ready?: boolean;
+  target_version?: string | null;
+  applied_version?: string | null;
   target_revision?: string | null;
   applied_revision?: string | null;
   players?: unknown[];
@@ -38,9 +44,11 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ label: string; path: string; body: unknown }>();
+  const [bump, setBump] = useState<ReleaseBump>("patch");
 
   useEffect(() => {
     setDetail(undefined);
+    setBump("patch");
     if (!selected) return;
     const abort = new AbortController();
     setLoading(true);
@@ -75,11 +83,12 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
   }
 
   const status = prod.data;
-  const target = status?.target_revision;
+  const target = status?.target_version;
+  const targetRevision = status?.target_revision;
   const phase = status?.update?.phase;
   const runningUpdate = phase === "queued" || phase === "running" || phase === "waiting";
-  const canUpdate = canApprove && status?.connected && status.release_ready && !!target && !runningUpdate &&
-    (target !== status.applied_revision || phase === "partial" || phase === "failed");
+  const canUpdate = canApprove && status?.connected && status.release_ready && !!targetRevision && !!target && !runningUpdate &&
+    (targetRevision !== status.applied_revision || phase === "partial" || phase === "failed");
   const stateLabel = (state: Change["state"]) => state === "approved" ? "已批准" : state === "closed" ? "已关闭" : "待审批";
 
   return (
@@ -99,7 +108,7 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
             {status?.connected ? (
               <>
                 <span className="rounded-md border border-border bg-background px-2 py-1 text-muted-foreground">
-                  运行版本 <code className="text-foreground">{status.applied_revision?.slice(0, 12) ?? "—"}</code>
+                  运行版本 <code className="text-foreground">{status.applied_version ?? "—"}</code>
                 </span>
                 <span className="rounded-md border border-border bg-background px-2 py-1 text-muted-foreground">
                   在线 <code className="text-foreground">{status.players?.length ?? "—"}</code>
@@ -119,9 +128,9 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
               size="sm"
               disabled={busy}
               onClick={() => setConfirm({
-                label: `将已批准版本 ${target!.slice(0, 12)} 应用到生产服`,
+                label: `将已批准版本 ${target} 应用到生产服`,
                 path: "/api/runtime/prod/update",
-                body: { expected_revision: target! },
+                body: { expected_revision: targetRevision },
               })}
             >
               <RefreshIcon className="size-3.5" />
@@ -130,7 +139,7 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
           )}
         </div>
         <p className="text-xs text-muted-foreground">
-          已批准目标版本 <code className="text-foreground">{target?.slice(0, 12) ?? "暂无"}</code>
+          已批准目标版本 <code className="text-foreground">{target ?? "暂无"}</code>
         </p>
       </Card>
 
@@ -153,10 +162,10 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
                 )}
               >
                 <span className="flex items-center justify-between gap-2">
-                  <code className="truncate text-xs">{change.id.slice(0, 8)}</code>
+                  <span className="truncate text-xs font-medium">{change.version ? `版本 ${change.version}` : change.title}</span>
                   <span className="text-[10px]">{stateLabel(change.state)}</span>
                 </span>
-                <span className="break-words text-xs">{change.title}</span>
+                {change.version && <span className="break-words text-xs">{change.title}</span>}
                 <span className={cn("text-[10px]", active ? "text-primary-foreground/75" : "text-muted-foreground")}>{change.submittedBy}</span>
               </button>
             );
@@ -172,15 +181,32 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
               <Card className="space-y-4">
                 <div>
                   <div className="flex items-center gap-2">
-                    <code className="text-xs text-muted-foreground">{detail.id}</code>
+                    {detail.version && <span className="text-sm font-semibold">版本 {detail.version}</span>}
                     <Badge tone={detail.state === "approved" ? "positive" : detail.state === "closed" ? "neutral" : "warning"}>{stateLabel(detail.state)}</Badge>
                   </div>
                   <h2 className="mt-1 text-lg font-semibold">{detail.title}</h2>
                   <p className="text-xs text-muted-foreground">{detail.submittedBy} · {new Date(detail.createdAt).toLocaleString()}</p>
                 </div>
-                <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+                <div className="flex flex-wrap items-end gap-2 border-t border-border pt-4">
                   {detail.state === "pending" && canApprove && detail.canApprove && (
-                    <Button size="sm" variant="solid" disabled={busy} onClick={() => setConfirm({ label: "批准此变更", path: `/api/changes/${detail.id}/approve`, body: {} })}>批准</Button>
+                    <>
+                      <Select
+                        aria-label="发布版本"
+                        className="w-52"
+                        value={bump}
+                        options={[
+                          { value: "patch", label: `补丁 ${nextReleaseVersion(detail.baseVersion, "patch")}` },
+                          { value: "minor", label: `次版本 ${nextReleaseVersion(detail.baseVersion, "minor")}` },
+                          { value: "major", label: `主版本 ${nextReleaseVersion(detail.baseVersion, "major")}` },
+                        ]}
+                        onValueChange={(value) => setBump(value as ReleaseBump)}
+                      />
+                      <Button size="sm" variant="solid" disabled={busy} onClick={() => setConfirm({
+                        label: `批准并发布版本 ${nextReleaseVersion(detail.baseVersion, bump)}`,
+                        path: `/api/changes/${detail.id}/approve`,
+                        body: { bump },
+                      })}>批准</Button>
+                    </>
                   )}
                   {detail.state === "pending" && detail.canClose && (
                     <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm({ label: "关闭此变更", path: `/api/changes/${detail.id}/close`, body: {} })}>关闭</Button>
@@ -194,20 +220,7 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
                   )}
                 </div>
               </Card>
-              {detail.files.map((file) => (
-                <Card className="space-y-3" key={file.path}>
-                  <h3 className="break-all font-mono text-xs font-semibold">{file.path}</h3>
-                  <Diff patch={createTwoFilesPatch(
-                    file.before === null ? "/dev/null" : `a/${file.path}`,
-                    file.after === null ? "/dev/null" : `b/${file.path}`,
-                    file.before ?? "",
-                    file.after ?? "",
-                    undefined,
-                    undefined,
-                    { context: 3 },
-                  )} />
-                </Card>
-              ))}
+              {detail.files.map((file) => <ChangeFile key={`${detail.id}:${file.path}`} id={detail.id} {...file} />)}
             </>
           ) : (
             <EmptyState icon={<FileCodeIcon className="size-5" />} title="未选择变更" description="从左侧选择变更查看详细差异。" />
@@ -225,6 +238,33 @@ export default function ChangesPage({ revision, navigate, canEdit, canApprove, s
         </Dialog>
       )}
     </div>
+  );
+}
+
+function ChangeFile({ id, path, readable }: { id: string; path: string; readable: boolean }) {
+  const [opened, setOpened] = useState(false);
+  const file = useApi<FileDiff>(opened ? `/api/changes/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}` : undefined);
+  const diff = file.data;
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="break-all font-mono text-xs font-semibold">{path}</h3>
+        {readable && !opened && <Button size="sm" variant="outline" onClick={() => setOpened(true)}>查看差异</Button>}
+        {opened && file.error && <Button size="sm" variant="outline" onClick={file.reload}>重试</Button>}
+        {!readable && <span className="text-xs text-muted-foreground">不可查看</span>}
+      </div>
+      {file.loading && <p role="status" className="text-xs text-muted-foreground">读取差异…</p>}
+      {file.error && <Alert tone="danger">{file.error}</Alert>}
+      {diff && <Diff patch={createTwoFilesPatch(
+        diff.before === null ? "/dev/null" : `a/${path}`,
+        diff.after === null ? "/dev/null" : `b/${path}`,
+        diff.before ?? "",
+        diff.after ?? "",
+        undefined,
+        undefined,
+        { context: 3 },
+      )} />}
+    </Card>
   );
 }
 
