@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -90,6 +92,45 @@ export async function requirePackObject(env: OssUploadEnv, objectKey: string, co
     throw new HTTPException(409, { message: "对象路径已存在但大小不同" });
   }
 }
+export async function requireCasObject(env: OssUploadEnv, objectKey: string, contentLength?: number) {
+  checkTarget({ profileName: "cas", objectKey });
+  const { client, bucket } = storage(env, "cas");
+  const object = await readObject(client, bucket, objectKey);
+  if (!object) throw new HTTPException(400, { message: "私有 CAS 对象不存在" });
+  if (contentLength !== undefined && object.ContentLength !== contentLength) throw new HTTPException(409, { message: "CAS 对象大小与配置不一致" });
+  return { size: object.ContentLength ?? 0, contentType: object.ContentType ?? "application/octet-stream" };
+}
+
+export async function putCasText(env: OssUploadEnv, objectKey: string, body: string): Promise<void> {
+  const bytes = Buffer.from(body);
+  checkTarget({ profileName: "cas", objectKey });
+  const { client, bucket } = storage(env, "cas");
+  if (await exists(client, bucket, { profileName: "cas", objectKey, contentType: "text/plain; charset=utf-8", contentLength: bytes.length })) return;
+  await client.send(new PutObjectCommand({ Bucket: bucket, Key: storageKey(objectKey), Body: bytes, ContentType: "text/plain; charset=utf-8", ContentLength: bytes.length, IfNoneMatch: "*" }));
+}
+
+export async function putCasJar(env: OssUploadEnv, objectKey: string, path: string, contentLength: number): Promise<void> {
+  const { client, bucket } = storage(env, "cas");
+  const contentType = "application/java-archive";
+  if (await exists(client, bucket, { profileName: "cas", objectKey, contentType, contentLength })) return;
+  const body = createReadStream(path);
+  try {
+    await client.send(new PutObjectCommand({ Bucket: bucket, Key: storageKey(objectKey), Body: body, ContentType: contentType, ContentLength: contentLength, IfNoneMatch: "*" }));
+  } finally { body.destroy(); }
+}
+
+export async function getCasText(env: OssUploadEnv, objectKey: string, expectedDigest: string, size: number): Promise<string | undefined> {
+  checkTarget({ profileName: "cas", objectKey });
+  const { client, bucket } = storage(env, "cas");
+  const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: storageKey(objectKey) }));
+  if (!result.Body || result.ContentLength !== size) throw new HTTPException(502, { message: "配置文本对象大小不符" });
+  const bytes = await result.Body.transformToByteArray();
+  if (createHash("sha256").update(bytes).digest("hex") !== expectedDigest) throw new HTTPException(502, { message: "配置文本对象校验失败" });
+  if (bytes.includes(0)) return undefined;
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return undefined; }
+}
+
 
 export async function presignUpload(env: OssUploadEnv, input: Metadata) {
   checkTarget(input);

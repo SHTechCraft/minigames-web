@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { z } from "zod";
-import { accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, playerForAccount, playerName, provider, unlinkPlayer } from "./identity.ts";
+import { accessForAccount, accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, listPermissionUsers, permission, playerForAccount, playerName, provider, setPermissionGrants, unlinkPlayer } from "./identity.ts";
 import type { Provider } from "./identity.ts";
 import { playerSecretFormat, verifyPlayerSecret } from "./player-secret.ts";
 import type { OssUploadEnv } from "./oss-upload.ts";
@@ -21,8 +21,8 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
   GITHUB_CLIENT_SECRET?: string;
   POCKET_ID_CLIENT_ID?: string;
   POCKET_ID_CLIENT_SECRET?: string;
-  TARGET_REPOSITORY?: string;
   CURSEFORGE_API_KEY?: string;
+  PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS?: string;
   S3_SIGNER_BASE_URL?: string;
   S3_SIGNER_API_KEY?: string;
   HOST_AGENT_URL?: string;
@@ -34,7 +34,6 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
 
 const sessionSchema = z.object({
   accountId: z.string().uuid(), login: z.string().min(1),
-  githubToken: z.string().min(1).optional(), githubLogin: z.string().min(1).optional(),
 });
 const flowSchema = z.object({
   state: z.string(), provider, mode: z.enum(["login", "link"]), accountId: z.string().uuid().optional(),
@@ -110,17 +109,25 @@ auth.get("/session", async (c) => {
   const current = await readSession(c);
   const links = current ? await identitySummary(c.env, current.accountId) : [];
   const player = current ? await playerForAccount(c.env, current.accountId) : null;
+  const access = current ? await accessForAccount(c.env, current.accountId) : {
+    canView: false, canEdit: false, canApprove: false, canManagePermissions: false,
+  };
   const ready = sessionConfigured(c.env);
   const mua = links.find((link) => link.provider === "mua");
   return c.json({
+    accountId: current?.accountId ?? null,
     login: current?.login ?? null, configured: ready && configured(c.env, "mua"),
     player,
     playerBindConfigured: Boolean(ready && configuredPlayerSalt(c.env.SECRET_SALT)),
     muaNickname: mua?.nickname ?? null,
-    githubLogin: current?.githubToken ? current.githubLogin ?? null : null,
+    githubLogin: links.find((link) => link.provider === "github")?.nickname ?? null,
     muaLinked: Boolean(mua),
     pocketIdLinked: links.some((link) => link.provider === "pocketid"),
     githubConfigured: ready && configured(c.env, "github"), pocketIdConfigured: ready && configured(c.env, "pocketid"),
+    permissions: {
+      canView: access.canView, canEdit: access.canEdit, canApprove: access.canApprove,
+      canManagePermissions: access.canManagePermissions,
+    },
   });
 });
 auth.post("/auth/link/player", bodyLimit({ maxSize: 256 }), async (c) => {
@@ -150,7 +157,7 @@ auth.post("/auth/logout", (c) => {
   return c.json({ ok: true });
 });
 auth.get("/auth/login/:provider", async (c) => {
-  const name = z.enum(["mua", "github"]).safeParse(c.req.param("provider")).data;
+  const name = provider.safeParse(c.req.param("provider")).data;
   if (!name) return c.notFound();
   return begin(c, name, "login");
 });
@@ -174,17 +181,34 @@ auth.get("/auth/callback/:provider", async (c) => {
     const identity = await exchangeCode(c.env, name, code, flow.verifier, callbackUri(c, name), flow.nonce);
     if (flow.mode === "link") {
       await linkIdentity(c.env, flow.accountId!, identity);
-      const next = name === "github" ? { ...current!, githubToken: identity.token!, githubLogin: identity.login! } : current!;
-      await writeCookie(c, sessionCookie, next, 3600);
+      await writeCookie(c, sessionCookie, current!, 3600);
       return c.redirect("/account?auth=linked", 303);
     }
     const accountId = await accountForIdentity(c.env, identity);
     await writeCookie(c, sessionCookie, {
-      accountId, login: identity.login ?? identity.nickname ?? "MUA 用户",
-      ...(name === "github" ? { githubToken: identity.token!, githubLogin: identity.login! } : {}),
+      accountId, login: identity.login ?? identity.nickname ?? (name === "pocketid" ? "Pocket ID 用户" : "MUA 用户"),
     }, 3600);
     return c.redirect("/");
   } catch {
     return c.redirect(flow.mode === "link" ? "/account?auth=denied" : "/?auth=denied");
   }
+});
+
+auth.get("/permissions/users", async (c) => {
+  const current = await readSession(c);
+  if (!current) return c.json({ error: "请先登录" }, 401);
+  if (!(await accessForAccount(c.env, current.accountId)).canManagePermissions) return c.json({ error: "无权限" }, 403);
+  const after = z.string().uuid().optional().parse(c.req.query("after"));
+  return c.json(await listPermissionUsers(c.env, after));
+});
+
+auth.post("/permissions/users/:accountId", bodyLimit({ maxSize: 1024 }), async (c) => {
+  const current = await readSession(c);
+  if (!current) return c.json({ error: "请先登录" }, 401);
+  if (!(await accessForAccount(c.env, current.accountId)).canManagePermissions) return c.json({ error: "无权限" }, 403);
+  const accountId = z.string().uuid().parse(c.req.param("accountId"));
+  const { grants } = z.strictObject({ grants: z.array(permission).max(permission.options.length) }).parse(await c.req.json());
+  const unique = [...new Set(grants)];
+  if (!await setPermissionGrants(c.env, accountId, unique)) return c.json({ error: "账号未关联 MUA" }, 409);
+  return c.json({ ok: true });
 });

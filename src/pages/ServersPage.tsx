@@ -52,7 +52,7 @@ type Runtime = {
   archive?: ArchivedStatus;
 };
 
-export default function ServersPage({ draft, navigate, search }: PageProps) {
+export default function ServersPage({ draft, navigate, search, canEdit }: PageProps) {
   const servers = useMemo(
     () =>
       Object.keys(draft.files)
@@ -152,10 +152,12 @@ export default function ServersPage({ draft, navigate, search }: PageProps) {
               {servers.length}
             </Badge>
           </div>
-          <Button variant="solid" size="sm" onClick={() => setDialog("create")}>
-            <PlusIcon className="size-3.5" />
-            <span>新建</span>
-          </Button>
+          {canEdit && (
+            <Button variant="solid" size="sm" onClick={() => setDialog("create")}>
+              <PlusIcon className="size-3.5" />
+              <span>新建</span>
+            </Button>
+          )}
         </div>
 
         <Input
@@ -220,7 +222,7 @@ export default function ServersPage({ draft, navigate, search }: PageProps) {
       </aside>
 
       <section className="min-w-0">
-        {current ? (
+        {current ? (canEdit ? (
           <ServerEditor
             key={current.id}
             id={current.id}
@@ -239,6 +241,19 @@ export default function ServersPage({ draft, navigate, search }: PageProps) {
               </>
             }
           />
+        ) : (
+          <div className="space-y-4">
+            <header className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-mono text-xl font-semibold">{current.id}</h2>
+              <Button variant="outline" size="sm" onClick={() => setDialog("logs")}>
+                <TerminalIcon className="size-3.5" />生产日志
+              </Button>
+            </header>
+            <Card>
+              <pre className="overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{jsonText(current.value)}</pre>
+            </Card>
+          </div>
+        )
         ) : selected.startsWith("external:") ? (
           <External id={selected.slice(9)} entries={external} />
         ) : (
@@ -250,7 +265,7 @@ export default function ServersPage({ draft, navigate, search }: PageProps) {
         )}
       </section>
 
-      {dialog === "create" && (
+      {canEdit && dialog === "create" && (
         <CreateDialog
           files={draft.files}
           defaultVersion={current?.value.core.minecraft_version ?? servers[0]?.value.core.minecraft_version ?? ""}
@@ -263,7 +278,7 @@ export default function ServersPage({ draft, navigate, search }: PageProps) {
         />
       )}
       {dialog === "logs" && current && <RuntimeLogs server={current.id} close={() => setDialog(undefined)} />}
-      {dialog === "delete" && current && (
+      {canEdit && dialog === "delete" && current && (
         <DeleteDialog
           id={current.id}
           onClose={() => setDialog(undefined)}

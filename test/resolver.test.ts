@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkUpgrades, resolveResource, searchResources } from "../worker/resolver.ts";
+import { checkUpgrades, downloadLockedJar, resolveResource, searchResources } from "../worker/resolver.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
@@ -76,6 +80,22 @@ describe("resource resolution", () => {
   it("rejects redirects from an allowed JAR host to an unknown host", async () => {
     globalThis.fetch = vi.fn(async () => reply("", 302, { location: "https://127.0.0.1/private.jar" })) as typeof globalThis.fetch;
     await expect(resolveResource({ url: "https://github.com/org/repo/releases/download/v1/file.jar", loader: "paper", gameVersion: "1.21.4", mode: "locked" }, {})).rejects.toThrow("URL host is not allowed");
+  });
+
+  it("copies a verified JAR and rejects a changed upstream object", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "minigames-jar-test-"));
+    const url = "https://cdn.modrinth.com/fixture.jar";
+    const jar = new Uint8Array([80, 75, 3, 4, 17]);
+    const digest = createHash("sha256").update(jar).digest("hex");
+    globalThis.fetch = vi.fn(async () => new Response(jar));
+    try {
+      const path = join(folder, "valid.jar");
+      await expect(downloadLockedJar(url, path, digest, jar.length)).resolves.toBe(jar.length);
+      expect(await readFile(path)).toEqual(Buffer.from(jar));
+      await expect(downloadLockedJar(url, join(folder, "changed.jar"), "0".repeat(64), jar.length)).rejects.toThrow("digest");
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 });
 

@@ -25,6 +25,15 @@ ALTER TABLE identity.links ADD CONSTRAINT links_nickname_check CHECK (
   nickname IS NULL OR (char_length(nickname) BETWEEN 1 AND 64 AND nickname !~ '[[:cntrl:]]')
 );
 
+CREATE TABLE IF NOT EXISTS identity.permission_grants (
+  mua_provider text NOT NULL DEFAULT 'mua' CHECK (mua_provider = 'mua'),
+  mua_subject text NOT NULL,
+  permission text NOT NULL CHECK (permission IN ('admin.view', 'admin.server', 'admin.superadmin')),
+  granted_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (mua_subject, permission),
+  FOREIGN KEY (mua_provider, mua_subject) REFERENCES identity.links(provider, subject) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS identity.players (
   account_id uuid PRIMARY KEY REFERENCES identity.accounts(id) ON DELETE CASCADE,
   uuid uuid UNIQUE,

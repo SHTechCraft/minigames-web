@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { api, commonError } from "../api.ts";
-import { Alert, Badge, Button, Card, CardHeader, Dialog, Field, Input, buttonClasses } from "./ui/index.tsx";
-import { ArrowUpRightIcon, BrandMark, ShieldIcon } from "./ui/icons.tsx";
+import type { Permissions } from "../contracts.ts";
+import { Alert, Badge, Button, Card, CardHeader, Checkbox, Dialog, Field, Input, buttonClasses } from "./ui/index.tsx";
+import { ArrowUpRightIcon, BrandMark } from "./ui/icons.tsx";
 
+export type Permission = "admin.view" | "admin.server" | "admin.superadmin";
 export type AccountSession = {
   login: string | null;
+  accountId: string | null;
+  permissions: Permissions;
   configured: boolean;
   githubLogin: string | null;
   pocketIdLinked: boolean;
@@ -73,18 +77,21 @@ export default function Account({
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
+            {session.pocketIdConfigured && (
+              <a className={buttonClasses(session.configured ? "outline" : "solid", "md", "w-full justify-between no-underline")} href="/api/auth/login/pocketid">
+                <span>使用 Pocket ID 登录</span>
+                <ArrowUpRightIcon className="size-4" />
+              </a>
+            )}
             {session.githubConfigured && (
-              <a
-                className={buttonClasses(session.configured ? "outline" : "solid", "md", "w-full justify-between no-underline")}
-                href="/api/auth/login/github"
-              >
+              <a className={buttonClasses("outline", "md", "w-full justify-between no-underline")} href="/api/auth/login/github">
                 <span>使用 GitHub 登录</span>
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
           </div>
 
-          {!session.configured && !session.githubConfigured && (
+          {!session.configured && !session.githubConfigured && !session.pocketIdConfigured && (
             <Alert tone="neutral">登录服务未配置，请联系管理员检查环境变量。</Alert>
           )}
         </Card>
@@ -119,12 +126,12 @@ export default function Account({
       {status && status !== "linked" && <Alert tone="danger">授权未完成，请重试</Alert>}
 
       <Card>
-        <CardHeader title="账号绑定" description="配置仓库权限与游戏身份均需完成对应授权" />
+        <CardHeader title="账号绑定" description="管理登录身份与游戏角色绑定" />
         <div className="divide-y divide-border">
           <div className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-0">
             <div className="space-y-0.5">
               <div className="text-sm font-medium text-foreground">GitHub</div>
-              <div className="text-xs text-muted-foreground">用于提交与审阅配置仓库 Pull Request</div>
+              <div className="text-xs text-muted-foreground">登录身份</div>
             </div>
             <div className="flex items-center gap-2">
               {session.githubLogin ? (
@@ -148,11 +155,10 @@ export default function Account({
                 <div className="text-sm font-medium text-foreground">Pocket ID</div>
                 <div className="text-xs text-muted-foreground">统一身份认证</div>
               </div>
-              {session.pocketIdLinked ? (
-                <Badge tone="positive">已绑定</Badge>
-              ) : (
-                <LinkAccount provider="pocketid" label="绑定 Pocket ID" />
-              )}
+              <div className="flex items-center gap-2">
+                {session.pocketIdLinked && <Badge tone="positive">已绑定</Badge>}
+                {session.pocketIdConfigured && <LinkAccount provider="pocketid" label={session.pocketIdLinked ? "重新绑定" : "绑定 Pocket ID"} />}
+              </div>
             </div>
           )}
 
@@ -240,25 +246,11 @@ export default function Account({
         </div>
       </Card>
 
-      {session.player && session.githubLogin && (
-        <Card className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-surface text-foreground">
-              <ShieldIcon className="size-4" />
-            </span>
-            <div>
-              <h3 className="text-sm font-semibold">LuckPerms 权限</h3>
-              <p className="text-xs text-muted-foreground">服务端权限组同步</p>
-            </div>
-          </div>
-          <Badge tone="neutral">未接入</Badge>
-        </Card>
-      )}
+      {session.permissions.canManagePermissions && <PermissionManager currentAccountId={session.accountId} reloadSession={reload} />}
 
       {unlinking && session.player && (
         <Dialog
           title="取消玩家绑定"
-          description="解除后需重新用 /secret 绑定才能恢复控制台权限。"
           size="sm"
           onClose={() => {
             if (!pending) setUnlinking(false);
@@ -295,5 +287,111 @@ export default function Account({
         </Dialog>
       )}
     </div>
+  );
+}
+
+type PermissionUser = {
+  accountId: string;
+  muaSubject: string | null;
+  muaNickname: string | null;
+  playerName: string | null;
+  githubLinked: boolean;
+  pocketIdLinked: boolean;
+  grants: Permission[];
+};
+
+const grantOptions: { value: Permission; label: string }[] = [
+  { value: "admin.view", label: "查看" },
+  { value: "admin.server", label: "编辑" },
+  { value: "admin.superadmin", label: "生产审批" },
+];
+
+function PermissionManager({ currentAccountId, reloadSession }: { currentAccountId: string | null; reloadSession: () => void }) {
+  const [users, setUsers] = useState<PermissionUser[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  async function load(after?: string, replace = false) {
+    setBusy("load");
+    setError("");
+    try {
+      const result = await api<{ users: PermissionUser[]; next: string | null }>(
+        "/api/permissions/users" + (after ? `?after=${encodeURIComponent(after)}` : ""),
+      );
+      setUsers((old) => replace ? result.users : [...old, ...result.users]);
+      setNext(result.next);
+      setLoaded(true);
+    } catch (cause) {
+      setError(commonError(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function save(user: PermissionUser, grants: Permission[]) {
+    setBusy(user.accountId);
+    setError("");
+    try {
+      await api(`/api/permissions/users/${encodeURIComponent(user.accountId)}`, { grants });
+      setUsers((old) => old.map((entry) => entry.accountId === user.accountId ? { ...entry, grants } : entry));
+      if (user.accountId === currentAccountId) reloadSession();
+    } catch (cause) {
+      setError(commonError(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="控制台权限"
+        action={
+          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void load(undefined, true)}>
+            {busy === "load" ? "读取中…" : loaded ? "刷新" : "读取用户"}
+          </Button>
+        }
+      />
+      {error && <Alert tone="danger" className="mb-3">{error}</Alert>}
+      {loaded && (
+        <div className="divide-y divide-border">
+          {users.map((user) => (
+            <div key={user.accountId} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium">{user.muaNickname ?? user.playerName ?? user.accountId}</div>
+                <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  {user.muaSubject && <code>{user.muaSubject}</code>}
+                  {user.githubLinked && <span>GitHub</span>}
+                  {user.pocketIdLinked && <span>Pocket ID</span>}
+                  {!user.muaSubject && <span>未验证 MUA</span>}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                {grantOptions.map((option) => (
+                  <Checkbox
+                    key={option.value}
+                    label={option.label}
+                    checked={user.grants.includes(option.value)}
+                    disabled={!user.muaSubject || Boolean(busy)}
+                    onCheckedChange={(checked) => void save(
+                      user,
+                      checked ? [...user.grants, option.value] : user.grants.filter((grant) => grant !== option.value),
+                    )}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+          {users.length === 0 && <p className="py-4 text-sm text-muted-foreground">暂无用户</p>}
+          {next && (
+            <div className="pt-3">
+              <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void load(next)}>加载更多</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }

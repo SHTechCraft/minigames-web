@@ -32,7 +32,7 @@ type Keys = Record<ManifestKind, Manifest>;
 type UpgradeInput = { kind: Exclude<ManifestKind, "worlds">; key: string; bundle: Bundle };
 type UpgradeResult = Omit<UpgradeInput, "bundle"> & { bundle?: Bundle; reason?: string };
 
-export default function CatalogPage({ draft, navigate }: PageProps) {
+export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
   const [segment, setSegment] = useState<Segment>("plugins");
   const [query, setQuery] = useState("");
   const [upgrade, setUpgrade] = useState(false);
@@ -86,10 +86,12 @@ export default function CatalogPage({ draft, navigate }: PageProps) {
           <h1>资源库</h1>
           <p className="text-sm text-muted-foreground">集中管理所有服务端核心、插件、模组、地图模板与材质包及其子服引用关系。</p>
         </div>
-        <Button variant="solid" size="sm" onClick={() => setUpgrade(true)}>
-          <ArrowUpCircleIcon className="size-3.5" />
-          <span>跨版本批量升级检查</span>
-        </Button>
+        {canEdit && (
+          <Button variant="solid" size="sm" onClick={() => setUpgrade(true)}>
+            <ArrowUpCircleIcon className="size-3.5" />
+            <span>跨版本批量升级检查</span>
+          </Button>
+        )}
       </header>
 
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -172,7 +174,7 @@ export default function CatalogPage({ draft, navigate }: PageProps) {
         />
       )}
 
-      {upgrade && <UpgradeDialog draft={draft} manifests={manifests} onClose={() => setUpgrade(false)} />}
+      {canEdit && upgrade && <UpgradeDialog draft={draft} manifests={manifests} onClose={() => setUpgrade(false)} />}
     </section>
   );
 }

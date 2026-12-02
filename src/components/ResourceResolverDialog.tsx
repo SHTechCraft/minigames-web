@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { ResourceFile } from "../../shared/schema";
 import { api, commonError } from "../api";
 import { hashBlob, uploadBlob } from "../assets/upload";
-import { Alert, Badge, Button, Checkbox, Dialog, Input, RadioGroup, cn } from "./ui/index.tsx";
+import { Alert, Badge, Button, Checkbox, Dialog, Input, cn } from "./ui/index.tsx";
 import { LoaderIcon, SearchIcon, UploadIcon } from "./ui/icons.tsx";
 
 type Candidate = { provider: "modrinth" | "curseforge" | "spigot" | "hangar"; id: string; title: string; url: string; description?: string };
@@ -14,18 +14,12 @@ export type ResourceResolverDialogProps = {
   onClose: () => void;
 };
 
-const modeOptions = [
-  { value: "latest", label: "跟随兼容最新", description: "自动匹配兼容当前版本的最新构建" },
-  { value: "locked", label: "锁定精确版本", description: "固定版本号与文件哈希" },
-] as const;
-
 export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onClose }: ResourceResolverDialogProps) {
   const uploadInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [privateId, setPrivateId] = useState("");
   const [items, setItems] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState<Candidate>();
-  const [mode, setMode] = useState<"latest" | "locked">("latest");
   const [adjacent, setAdjacent] = useState(false);
   const [resolution, setResolution] = useState<Resolution>();
   const [dependencies, setDependencies] = useState<Set<string>>(new Set());
@@ -44,8 +38,8 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
           url: query.trim(),
           loader,
           gameVersion,
-          mode,
-          adjacent: mode === "locked" && adjacent,
+          mode: "locked",
+          adjacent,
         });
         const url = new URL(query.trim());
         const segments = url.pathname.split("/").filter(Boolean);
@@ -79,8 +73,8 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
         candidate,
         loader,
         gameVersion,
-        mode,
-        adjacent: mode === "locked" && adjacent,
+        mode: "locked",
+        adjacent,
       });
       setResolution(result);
       setDependencies(new Set(result.dependencies.map((dependency) => dependency.id)));
@@ -104,8 +98,8 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
             candidate,
             loader,
             gameVersion,
-            mode,
-            adjacent: mode === "locked" && adjacent,
+            mode: "locked",
+            adjacent,
           }),
         })),
       );
@@ -194,19 +188,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
             </Button>
           </div>
 
-          <RadioGroup
-            ariaLabel="解析方式"
-            value={mode}
-            options={modeOptions}
-            onValueChange={(next) => {
-              setMode(next);
-              if (next === "latest") setAdjacent(false);
-              setResolution(undefined);
-            }}
-          />
-
           <Checkbox
-            disabled={mode !== "locked"}
             checked={adjacent}
             onCheckedChange={(checked) => {
               setAdjacent(checked);

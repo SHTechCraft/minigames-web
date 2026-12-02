@@ -2,7 +2,8 @@ import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { Client } from "pg";
 import { z } from "zod";
 
-export type ReleaseViewerEnv = { MINIGAMES_RELEASE_VIEW_DB_URL?: string; MINIGAMES_RELEASE_VIEW_DB_URL_FILE?: string };
+export type ReleaseRole = "VIEW" | "SUBMITTER" | "APPROVER";
+export type ReleaseViewerEnv = Partial<Record<`MINIGAMES_RELEASE_${ReleaseRole}_DB_URL` | `MINIGAMES_RELEASE_${ReleaseRole}_DB_URL_FILE`, string>>;
 export const hasReleaseViewer = (env: ReleaseViewerEnv) => Boolean(env.MINIGAMES_RELEASE_VIEW_DB_URL || env.MINIGAMES_RELEASE_VIEW_DB_URL_FILE);
 
 export function releaseConnection(direct: string | undefined, file: string | undefined) {
@@ -26,12 +27,17 @@ export function releaseConnection(direct: string | undefined, file: string | und
   url.searchParams.set("sslmode", mode);
   return url.href;
 }
+export function releaseClient(env: ReleaseViewerEnv, role: ReleaseRole) {
+  const connectionString = releaseConnection(env[`MINIGAMES_RELEASE_${role}_DB_URL`], env[`MINIGAMES_RELEASE_${role}_DB_URL_FILE`]);
+  return new Client({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 5000, statement_timeout: 4500 });
+}
+
 
 export async function productionTarget(env: ReleaseViewerEnv): Promise<string | null | undefined> {
   if (!hasReleaseViewer(env)) return undefined;
   let client: Client | undefined;
   try {
-    client = new Client({ connectionString: releaseConnection(env.MINIGAMES_RELEASE_VIEW_DB_URL, env.MINIGAMES_RELEASE_VIEW_DB_URL_FILE), connectionTimeoutMillis: 2000, query_timeout: 2000, statement_timeout: 1500 });
+    client = releaseClient(env, "VIEW");
     await client.connect();
     const result = await client.query<{ revision: unknown }>("SELECT release.prod_target()::text AS revision");
     return z.uuid().nullable().parse(result.rows[0]?.revision);

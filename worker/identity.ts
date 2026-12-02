@@ -6,6 +6,7 @@ import type { Bindings } from "./session.ts";
 export const provider = z.enum(["mua", "github", "pocketid"]);
 export type Provider = z.infer<typeof provider>;
 export type Identity = { provider: Provider; subject: string; login?: string; nickname?: string };
+const identityNickname = (identity: Identity) => identity.nickname ?? identity.login ?? null;
 type Queryable = { query(text: string, values: readonly unknown[]): Promise<{ rows: unknown[]; rowCount?: number | null }> };
 export const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/);
 
@@ -22,25 +23,27 @@ export async function accountForIdentity(env: Bindings, identity: Identity) {
     )).rows[0]).data?.account_id;
     const existing = await read();
     if (existing) {
-      if (identity.provider === "mua" && identity.nickname) await db.query(
+      const nickname = identityNickname(identity);
+      if (nickname) await db.query(
         "UPDATE identity.links SET nickname=$3 WHERE provider=$1 AND subject=$2 AND nickname IS DISTINCT FROM $3",
-        [identity.provider, identity.subject, identity.nickname],
+        [identity.provider, identity.subject, nickname],
       );
       return existing;
     }
     try {
       const made = await db.query(
         "WITH a AS (INSERT INTO identity.accounts DEFAULT VALUES RETURNING id) INSERT INTO identity.links(account_id,provider,subject,nickname) SELECT id,$1,$2,$3 FROM a RETURNING account_id",
-        [identity.provider, identity.subject, identity.nickname ?? null],
+        [identity.provider, identity.subject, identityNickname(identity)],
       );
       return z.object({ account_id: z.string().uuid() }).parse(made.rows[0]).account_id;
     } catch (cause) {
       if (typeof cause !== "object" || cause === null || !("code" in cause) || cause.code !== "23505") throw cause;
       const winner = await read();
       if (!winner) throw cause;
-      if (identity.provider === "mua" && identity.nickname) await db.query(
+      const nickname = identityNickname(identity);
+      if (nickname) await db.query(
         "UPDATE identity.links SET nickname=$3 WHERE provider=$1 AND subject=$2 AND nickname IS DISTINCT FROM $3",
-        [identity.provider, identity.subject, identity.nickname],
+        [identity.provider, identity.subject, nickname],
       );
       return winner;
     }
@@ -56,10 +59,11 @@ export async function linkIdentity(env: Bindings, accountId: string, identity: I
     const owner = owners.find((row) => row.subject === identity.subject);
     if (owner && owner.account_id !== accountId) throw new Error("Identity already belongs to another account");
     if (owners.some((row) => row.account_id === accountId && row.subject !== identity.subject)) throw new Error("Account already has a different identity for this provider");
-    if (!owner) await db.query("INSERT INTO identity.links(account_id,provider,subject,nickname) VALUES($1,$2,$3,$4)", [accountId, identity.provider, identity.subject, identity.nickname ?? null]);
-    else if (identity.provider === "mua" && identity.nickname) await db.query(
+    const nickname = identityNickname(identity);
+    if (!owner) await db.query("INSERT INTO identity.links(account_id,provider,subject,nickname) VALUES($1,$2,$3,$4)", [accountId, identity.provider, identity.subject, nickname]);
+    else if (nickname) await db.query(
       "UPDATE identity.links SET nickname=$3 WHERE provider=$1 AND subject=$2 AND nickname IS DISTINCT FROM $3",
-      [identity.provider, identity.subject, identity.nickname],
+      [identity.provider, identity.subject, nickname],
     );
   });
 }
@@ -68,6 +72,91 @@ export async function identitySummary(env: Bindings, accountId: string) {
   return database(env, async (db) => z.array(z.object({ provider, subject: z.string(), nickname: z.string().nullable() })).parse(
     (await db.query("SELECT provider,subject,nickname FROM identity.links WHERE account_id=$1 AND provider=ANY($2::text[])", [accountId, provider.options])).rows,
   ));
+}
+
+export const permission = z.enum(["admin.view", "admin.server", "admin.superadmin"]);
+export type Permission = z.infer<typeof permission>;
+
+export async function accessForAccount(env: Bindings, accountId: string) {
+  return database(env, async (db) => {
+    const row = z.object({
+      mua_subject: z.string().nullable(), pocket_subjects: z.array(z.string()), grants: z.array(permission),
+    }).parse((await db.query(
+      `SELECT
+         (SELECT subject FROM identity.links WHERE account_id=$1 AND provider='mua') AS mua_subject,
+         coalesce((SELECT array_agg(subject) FROM identity.links WHERE account_id=$1 AND provider='pocketid'), '{}') AS pocket_subjects,
+         coalesce((SELECT array_agg(permission) FROM identity.permission_grants
+                   WHERE mua_subject=(SELECT subject FROM identity.links WHERE account_id=$1 AND provider='mua')), '{}') AS grants`,
+      [accountId],
+    )).rows[0]);
+    const grants = new Set(row.grants);
+    const admins = new Set((env.PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS ?? "").split(",").map((value) => value.trim()).filter(Boolean));
+    return {
+      muaSubject: row.mua_subject,
+      canView: grants.size > 0,
+      canEdit: grants.has("admin.server"),
+      canApprove: grants.has("admin.superadmin"),
+      canManagePermissions: row.pocket_subjects.some((subject) => admins.has(subject)),
+    };
+  });
+}
+
+const permissionUser = z.object({
+  account_id: z.string().uuid(), mua_subject: z.string().nullable(), mua_nickname: z.string().nullable(),
+  player_name: z.string().nullable(), github_linked: z.boolean(), pocket_id_linked: z.boolean(),
+  grants: z.array(permission),
+});
+
+export async function listPermissionUsers(env: Bindings, after?: string) {
+  return database(env, async (db) => {
+    const rows = z.array(permissionUser).parse((await db.query(
+      `SELECT a.id AS account_id,
+         max(l.subject) FILTER (WHERE l.provider='mua') AS mua_subject,
+         max(l.nickname) FILTER (WHERE l.provider='mua') AS mua_nickname,
+         max(p.name) AS player_name,
+         coalesce(bool_or(l.provider='github'),false) AS github_linked,
+         coalesce(bool_or(l.provider='pocketid'),false) AS pocket_id_linked,
+         coalesce(array_agg(DISTINCT g.permission ORDER BY g.permission) FILTER (WHERE g.permission IS NOT NULL), '{}') AS grants
+       FROM identity.accounts a
+       LEFT JOIN identity.links l ON l.account_id=a.id
+       LEFT JOIN identity.players p ON p.account_id=a.id
+       LEFT JOIN identity.permission_grants g ON g.mua_subject=l.subject AND l.provider='mua'
+       WHERE ($1::uuid IS NULL OR a.id>$1)
+       GROUP BY a.id ORDER BY a.id LIMIT 101`,
+      [after ?? null],
+    )).rows);
+    const page = rows.slice(0, 100);
+    return {
+      users: page.map((row) => ({
+        accountId: row.account_id, muaSubject: row.mua_subject, muaNickname: row.mua_nickname,
+        playerName: row.player_name, githubLinked: row.github_linked, pocketIdLinked: row.pocket_id_linked,
+        grants: row.grants,
+      })),
+      next: rows.length > 100 ? page.at(-1)!.account_id : null,
+    };
+  });
+}
+
+export async function setPermissionGrants(env: Bindings, accountId: string, grants: Permission[]) {
+  return database(env, async (db) => {
+    await db.query("BEGIN", []);
+    try {
+      const mua = z.object({ subject: z.string() }).safeParse((await db.query(
+        "SELECT subject FROM identity.links WHERE account_id=$1 AND provider='mua' FOR UPDATE", [accountId],
+      )).rows[0]).data;
+      if (!mua) { await db.query("ROLLBACK", []); return false; }
+      await db.query("DELETE FROM identity.permission_grants WHERE mua_subject=$1", [mua.subject]);
+      if (grants.length) await db.query(
+        "INSERT INTO identity.permission_grants(mua_subject,permission) SELECT $1,unnest($2::text[])",
+        [mua.subject, grants],
+      );
+      await db.query("COMMIT", []);
+      return true;
+    } catch (cause) {
+      await db.query("ROLLBACK", []).catch(() => undefined);
+      throw cause;
+    }
+  });
 }
 
 const boundPlayer = z.object({ name: playerName });
@@ -106,13 +195,13 @@ const oauthFetch = (input: string | URL, init: RequestInit = {}) => fetch(input,
 function sanitizeNickname(value: string) {
   return [...value.replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "").trim()].slice(0, 64).join("");
 }
-export async function exchangeCode(env: Bindings, name: Provider, code: string, verifier: string | undefined, redirectUri: string, nonce?: string): Promise<Identity & { token?: string }> {
+export async function exchangeCode(env: Bindings, name: Provider, code: string, verifier: string | undefined, redirectUri: string, nonce?: string): Promise<Identity> {
   if (name === "github") {
     const body = new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID!, client_secret: env.GITHUB_CLIENT_SECRET!, code, redirect_uri: redirectUri });
     if (verifier) body.set("code_verifier", verifier);
     const token = z.object({ access_token: z.string().min(1) }).parse(await json(await oauthFetch("https://github.com/login/oauth/access_token", { method: "POST", headers: { Accept: "application/json" }, body })));
-    const user = z.object({ id: z.number().int().positive(), login: z.string().min(1) }).parse(await json(await oauthFetch("https://api.github.com/user", { headers: { Authorization: `Bearer ${token.access_token}`, "User-Agent": "SHTechCraft GitOps" } })));
-    return { provider: name, subject: String(user.id), login: user.login, token: token.access_token };
+    const user = z.object({ id: z.number().int().positive(), login: z.string().min(1) }).parse(await json(await oauthFetch("https://api.github.com/user", { headers: { Authorization: `Bearer ${token.access_token}`, "User-Agent": "SHTechCraft Console" } })));
+    return { provider: name, subject: String(user.id), login: user.login };
   }
   if (name === "mua") {
     if (!env.MUA_CLIENT_ID || !env.MUA_CLIENT_SECRET) throw new Error("Missing MUA configuration");

@@ -1,19 +1,25 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { assets } from "./assets.ts";
-import { authorize, getChange, getSnapshot, listChanges, openChange, reviewChange, rollbackChange } from "./github.ts";
-import type { Repository } from "./github.ts";
+import { accessForAccount } from "./identity.ts";
+import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChanges, workspaceSnapshot } from "./release-workspace.ts";
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
 import { auth, readSession } from "./session.ts";
-import { playerForAccount } from "./identity.ts";
-import type { Bindings, Session } from "./session.ts";
+import type { Bindings } from "./session.ts";
 
-const app = new Hono<{ Bindings: Bindings; Variables: { session: Session; repo: Repository } }>();
-const revision = z.string().regex(/^[a-f0-9]{40}$/);
-const pullNumber = z.coerce.number().int().positive();
+type WorkspaceEnv = { Bindings: Bindings; Variables: { actor: string; canEdit: boolean; canApprove: boolean } };
+const app = new Hono<WorkspaceEnv>();
+const revision = z.uuid();
+
+const requirePermission = (permission: "canEdit" | "canApprove") =>
+  createMiddleware<WorkspaceEnv>(async (c, next) => {
+    if (!c.get(permission)) throw new HTTPException(403, { message: "没有执行此操作的权限" });
+    await next();
+  });
 
 app.use("/api/*", async (c, next) => {
   c.header("Cache-Control", "no-store");
@@ -28,41 +34,48 @@ app.use("/api/*", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({
 app.use("/api/*", async (c, next) => {
   const session = await readSession(c);
   if (!session) return c.json({ error: "请先登录" }, 401);
-  if (!await playerForAccount(c.env, session.accountId)) return c.json({ error: "请先绑定 MUA 和玩家 ID" }, 403);
-  if (!session.githubToken || !session.githubLogin) return c.json({ error: "请重新授权 GitHub" }, 403);
-  const target = c.env.TARGET_REPOSITORY;
-  if (!target || !/^[\w.-]+\/[\w.-]+$/.test(target)) return c.json({ error: "未配置 GitHub 仓库" }, 503);
-  c.set("session", session);
-  c.set("repo", await authorize({ GITHUB_REPOSITORY: target }, session.githubToken));
+  const access = await accessForAccount(c.env, session.accountId);
+  if (!access.muaSubject || !access.canView) return c.json({ error: "没有配置查看权限" }, 403);
+  c.set("actor", access.muaSubject);
+  c.set("canEdit", access.canEdit);
+  c.set("canApprove", access.canApprove);
   await next();
 });
 
-app.get("/api/snapshot", async (c) => c.json(await getSnapshot(c.get("repo"))));
-app.get("/api/changes", async (c) => c.json(await listChanges(c.get("repo"))));
-app.post("/api/changes", async (c) => {
+app.get("/api/snapshot", async (c) => c.json(await workspaceSnapshot(c.env)));
+app.get("/api/changes", async (c) => c.json(await workspaceChanges(c.env)));
+app.post("/api/changes", requirePermission("canEdit"), async (c) => {
   const input = z.strictObject({
     revision, title: z.string().trim().min(1).max(120),
     changes: z.record(z.string().max(1024), z.string().max(512 * 1024).nullable()),
   }).parse(await c.req.json());
-  const number = await openChange(c.get("repo"), input);
-  return c.json({ number }, 201);
+  return c.json(await submitWorkspaceChange(c.env, input, c.get("actor")), 201);
 });
-app.get("/api/changes/:number", async (c) => c.json(await getChange(c.get("repo"), pullNumber.parse(c.req.param("number")), c.get("session").login)));
-app.post("/api/changes/:number/rollback", async (c) => {
+app.get("/api/changes/:id", async (c) => c.json(await workspaceChange(
+  c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"), c.get("canEdit"),
+)));
+app.post("/api/changes/:id/rollback", requirePermission("canEdit"), async (c) => {
   const input = z.strictObject({ revision }).parse(await c.req.json());
-  const number = await rollbackChange(c.get("repo"), pullNumber.parse(c.req.param("number")), input);
-  return c.json({ number }, 201);
+  return c.json(await rollbackWorkspaceChange(c.env, revision.parse(c.req.param("id")), input.revision, c.get("actor")), 201);
 });
-app.post("/api/changes/:number/:action", async (c) => {
-  const number = pullNumber.parse(c.req.param("number"));
-  const action = z.enum(["approve", "close", "merge"]).parse(c.req.param("action"));
-  const { head } = z.strictObject({ head: revision }).parse(await c.req.json());
-  return c.json(await reviewChange(c.get("repo"), number, action, head));
+app.post("/api/changes/:id/approve", requirePermission("canApprove"), async (c) => {
+  await approveWorkspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"));
+  return c.json({ ok: true });
+});
+app.post("/api/changes/:id/close", async (c) => {
+  if (!c.get("canEdit") && !c.get("canApprove")) throw new HTTPException(403, { message: "没有关闭变更的权限" });
+  await closeWorkspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"));
+  return c.json({ ok: true });
 });
 app.get("/api/resolver/search", async (c) => c.json(await searchResources(searchSchema.parse(c.req.query()), c.env)));
-app.post("/api/resolver/resolve", async (c) => c.json(await resolveResource(resolveSchema.parse(await c.req.json()), c.env)));
-app.post("/api/resolver/upgrade", async (c) => c.json(await checkUpgrades(upgradeSchema.parse(await c.req.json()), c.env)));
+app.post("/api/resolver/resolve", requirePermission("canEdit"), async (c) => {
+  const input = resolveSchema.parse(await c.req.json());
+  return c.json(await resolveResource({ ...input, mode: "locked" }, c.env));
+});
+app.post("/api/resolver/upgrade", requirePermission("canEdit"), async (c) => c.json(await checkUpgrades(upgradeSchema.parse(await c.req.json()), c.env)));
+app.use("/api/assets/*", requirePermission("canEdit"));
 app.route("/api/assets", assets);
+app.post("/api/runtime/prod/update", requirePermission("canApprove"));
 app.route("/api/runtime", runtime);
 
 app.notFound((c) => c.json({ error: "接口不存在" }, 404));

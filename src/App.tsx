@@ -5,8 +5,7 @@ import DraftReviewSheet from "./components/DraftReviewSheet.tsx";
 import { Alert, Button, Dialog, cn } from "./components/ui/index.tsx";
 import {
   BrandMark,
-  GitBranchIcon,
-  GitPullRequestIcon,
+  FileCodeIcon,
   LoaderIcon,
   LogOutIcon,
   MoonIcon,
@@ -20,12 +19,12 @@ import ServersPage from "./pages/ServersPage.tsx";
 import CatalogPage from "./pages/CatalogPage.tsx";
 import ChangesPage from "./pages/ChangesPage.tsx";
 import { useDraft } from "./store/draft.ts";
-import type { Snapshot } from "./store/draft.ts";
+import type { Snapshot } from "./contracts.ts";
 
 const pages = [
   { path: "/", label: "子服", icon: ServerIcon, component: ServersPage },
   { path: "/catalog", label: "资源库", icon: PackageIcon, component: CatalogPage },
-  { path: "/changes", label: "变更", icon: GitPullRequestIcon, component: ChangesPage },
+  { path: "/changes", label: "变更", icon: FileCodeIcon, component: undefined },
 ];
 
 function useLocation() {
@@ -84,18 +83,20 @@ function ThemeToggle() {
 
 function Workspace({
   snapshot,
-  login,
+  accountId,
+  permissions,
   url,
   navigate,
   refresh,
 }: {
   snapshot: Snapshot;
-  login: string;
+  accountId: string;
+  permissions: AccountSession["permissions"];
   url: URL;
   navigate: (path: string) => void;
   refresh: () => void;
 }) {
-  const draft = useDraft(snapshot, login);
+  const draft = useDraft(snapshot, accountId);
   const size = Object.keys(draft.changes).length;
   const [modal, setModal] = useState<"review" | "discard">();
   const current = pages.find((page) => page.path === url.pathname) ?? pages[0];
@@ -109,10 +110,8 @@ function Workspace({
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 font-mono text-xs text-muted-foreground"
             title={snapshot.revision}
           >
-            <GitBranchIcon className="size-3.5 text-foreground" />
-            <span className="font-medium text-foreground">{snapshot.branch}</span>
-            <span className="text-border">/</span>
-            <span>{snapshot.revision.slice(0, 7)}</span>
+            <FileCodeIcon className="size-3.5 text-foreground" />
+            <span>版本 {snapshot.revision.slice(0, 8)}</span>
           </div>
           <Button variant="ghost" size="sm" disabled={size > 0} onClick={refresh}>
             <RefreshIcon className="size-3.5" />
@@ -120,18 +119,14 @@ function Workspace({
           </Button>
         </div>
 
-        {size > 0 && (
+        {permissions.canEdit && size > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-foreground/20 bg-surface px-2.5 py-1">
             <span className="inline-flex items-center gap-1.5 px-1 text-xs font-medium text-foreground">
               <span className="size-1.5 rounded-full bg-foreground animate-pulse" />
               <span>{size} 处未提交改动</span>
             </span>
-            <Button variant="ghost" size="xs" onClick={() => setModal("discard")}>
-              放弃
-            </Button>
-            <Button variant="solid" size="xs" onClick={() => setModal("review")}>
-              审阅并提交
-            </Button>
+            <Button variant="ghost" size="xs" onClick={() => setModal("discard")}>放弃</Button>
+            <Button variant="solid" size="xs" onClick={() => setModal("review")}>审阅并提交</Button>
           </div>
         )}
       </header>
@@ -143,24 +138,25 @@ function Workspace({
       )}
 
       <div className="flex-1 p-5 lg:p-8">
-        <View draft={draft} primaryAllowed={size === 0} navigate={navigate} search={url.searchParams} />
+        {View ? <View draft={draft} canEdit={permissions.canEdit} canApprove={permissions.canApprove} navigate={navigate} search={url.searchParams} />
+          : <ChangesPage revision={snapshot.revision} canEdit={permissions.canEdit} canApprove={permissions.canApprove} navigate={navigate} search={url.searchParams} refresh={size === 0 ? refresh : undefined} />}
       </div>
 
       {modal === "review" && (
         <DraftReviewSheet
           draft={draft}
           close={() => setModal(undefined)}
-          submitted={(number) => {
+          submitted={(id) => {
             draft.discard();
             setModal(undefined);
-            navigate("/changes?pr=" + number);
+            navigate("/changes?change=" + id);
           }}
         />
       )}
       {modal === "discard" && (
         <Dialog
           title="放弃草稿改动"
-          description="放弃后所有未提交的本地修改将被清空，恢复到当前 Git 基准版本。"
+          description="放弃后所有未提交的本地修改将被清空，恢复到当前配置版本。"
           size="sm"
           onClose={() => setModal(undefined)}
         >
@@ -188,12 +184,12 @@ export default function App() {
   const { url, navigate } = useLocation();
   const session = useApi<AccountSession>("/api/session");
   const account = session.data;
-  const gitHubLogin = account?.login && account.player ? account.githubLogin : null;
+  const canView = Boolean(account?.login && account.permissions.canView);
   const accountPage = url.pathname === "/account";
-  const snapshot = useApi<Snapshot>(gitHubLogin && !accountPage ? "/api/snapshot" : undefined);
+  const snapshot = useApi<Snapshot>(canView && !accountPage ? "/api/snapshot" : undefined);
   const [logoutError, setLogoutError] = useState("");
   const currentPage = pages.find((page) => page.path === url.pathname) ?? pages[0];
-  const displayName = gitHubLogin ?? account?.login ?? "";
+  const displayName = account?.githubLogin ?? account?.login ?? "";
 
   const go = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
@@ -217,7 +213,7 @@ export default function App() {
           </a>
         </div>
 
-        {gitHubLogin && (
+        {canView && (
           <nav aria-label="主导航" className="flex flex-wrap gap-1 lg:grid lg:gap-1">
             {pages.map((page) => {
               const active = !accountPage && page.path === currentPage.path;
@@ -289,25 +285,30 @@ export default function App() {
             <Alert tone="danger">{logoutError}</Alert>
           </div>
         )}
-        {gitHubLogin && snapshot.data && !accountPage ? (
+        {canView && snapshot.data && !accountPage && account?.accountId ? (
           <Workspace
-            key={gitHubLogin + ":" + snapshot.data.revision}
-            login={gitHubLogin}
+            key={account.accountId + ":" + snapshot.data.revision}
+            accountId={account.accountId}
+            permissions={account.permissions}
             snapshot={snapshot.data}
             url={url}
             navigate={navigate}
             refresh={snapshot.reload}
           />
+        ) : canView && url.pathname === "/changes" && account ? (
+          <div className="p-5 lg:p-8">
+            <ChangesPage canEdit={account.permissions.canEdit} canApprove={account.permissions.canApprove} navigate={navigate} search={url.searchParams} refresh={snapshot.reload} />
+          </div>
         ) : (
           <div className="mx-auto grid max-w-xl content-start gap-6 px-5 py-12 lg:py-20">
             <header className="space-y-1">
-              <h1>{!account?.login ? "登录控制台" : accountPage || !gitHubLogin ? "账号与权限" : currentPage.label}</h1>
+              <h1>{!account?.login ? "登录控制台" : accountPage || !canView ? "账号与权限" : currentPage.label}</h1>
               <p className="text-sm text-muted-foreground">
                 {!account?.login
-                  ? "使用已授权的账号登录以管理小游戏子服、资源库与配置变更。"
-                  : accountPage || !gitHubLogin
-                    ? "管理第三方账号授权与 Minecraft 游戏角色绑定。"
-                    : "正在同步最新配置仓库快照。"}
+                  ? "使用已授权的账号登录以查看小游戏配置。"
+                  : accountPage || !canView
+                    ? "管理账号身份、游戏角色与控制台权限。"
+                    : "正在读取最新配置版本。"}
               </p>
             </header>
 
@@ -322,7 +323,7 @@ export default function App() {
               <div className="grid gap-3">
                 <Alert tone="danger">{session.error ?? snapshot.error}</Alert>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="solid" onClick={gitHubLogin ? snapshot.reload : session.reload}>
+                  <Button variant="solid" onClick={canView ? snapshot.reload : session.reload}>
                     <RefreshIcon className="size-3.5" />
                     <span>重试</span>
                   </Button>
@@ -335,7 +336,7 @@ export default function App() {
               </div>
             )}
 
-            {(!gitHubLogin || accountPage) && (
+            {(!canView || accountPage) && (
               <Account session={account} status={url.searchParams.get("auth")} reload={session.reload} />
             )}
           </div>

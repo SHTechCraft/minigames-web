@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { validateSnapshot } from "../../shared/schema.ts";
-
-export type Snapshot = { branch: string; revision: string; files: Record<string, string>; readOnly: string[] };
+import type { Snapshot } from "../contracts.ts";
+export type { Snapshot } from "../contracts.ts";
 export type FileChanges = Record<string, string | null>;
 export type Draft = {
   snapshot: Snapshot;
@@ -25,24 +25,24 @@ export function jsonText(value: unknown) {
   return JSON.stringify(value, null, 2) + "\n";
 }
 
-function restored(revision: string, login: string): FileChanges {
+function restored(revision: string, accountId: string): FileChanges {
   try {
     const raw = sessionStorage.getItem(storageKey);
     if (!raw) return {};
-    const saved = JSON.parse(raw) as { revision: string; login: string; changes: FileChanges };
-    return saved.revision === revision && saved.login === login ? saved.changes : {};
+    const saved = JSON.parse(raw) as { revision: string; accountId: string; changes: FileChanges };
+    return saved.revision === revision && saved.accountId === accountId ? saved.changes : {};
   } catch { return {}; }
 }
 
-export function useDraft(snapshot: Snapshot, login: string): Draft {
-  const [changes, setChanges] = useState(() => restored(snapshot.revision, login));
+export function useDraft(snapshot: Snapshot, accountId: string): Draft {
+  const [changes, setChanges] = useState(() => restored(snapshot.revision, accountId));
   const [storageError, setStorageError] = useState<string>();
   useEffect(() => {
     try {
       if (Object.keys(changes).length === 0) sessionStorage.removeItem(storageKey);
-      else sessionStorage.setItem(storageKey, JSON.stringify({ revision: snapshot.revision, login, changes }));
+      else sessionStorage.setItem(storageKey, JSON.stringify({ revision: snapshot.revision, accountId, changes }));
     } catch { setStorageError("草稿无法写入浏览器，刷新后将丢失"); }
-  }, [changes, snapshot.revision, login]);
+  }, [changes, snapshot.revision, accountId]);
   const files = useMemo(() => {
     if (Object.keys(changes).length === 0) return snapshot.files;
     const next = { ...snapshot.files };

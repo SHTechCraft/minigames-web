@@ -20,11 +20,20 @@ INSERT INTO release.targets(environment) VALUES ('prod') ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS release.prod_candidates (
   revision_id uuid PRIMARY KEY REFERENCES release.revisions(id),
   base_revision_id uuid REFERENCES release.revisions(id),
-  submitted_by name NOT NULL,
+  submitted_by text NOT NULL,
   submitted_at timestamptz NOT NULL DEFAULT now(),
-  approved_by name,
+  title text NOT NULL DEFAULT '手动发布' CHECK (length(title) BETWEEN 1 AND 120),
+  closed_by text,
+  closed_at timestamptz,
+  approved_by text,
   approved_at timestamptz
 );
+ALTER TABLE release.prod_candidates ALTER COLUMN submitted_by TYPE text, ALTER COLUMN approved_by TYPE text;
+ALTER TABLE release.revisions ALTER COLUMN created_by TYPE text;
+ALTER TABLE release.targets ALTER COLUMN updated_by TYPE text;
+ALTER TABLE release.prod_candidates ADD COLUMN IF NOT EXISTS title text NOT NULL DEFAULT '手动发布';
+ALTER TABLE release.prod_candidates ADD COLUMN IF NOT EXISTS closed_by text;
+ALTER TABLE release.prod_candidates ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS release.target_audit (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -34,6 +43,7 @@ CREATE TABLE IF NOT EXISTS release.target_audit (
   actor text NOT NULL,
   changed_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE release.target_audit ALTER COLUMN actor TYPE text;
 
 CREATE TABLE IF NOT EXISTS release.download_cache (
   revision_id uuid NOT NULL REFERENCES release.revisions(id) ON DELETE CASCADE,
@@ -116,7 +126,7 @@ DECLARE current_id uuid; proposal release.prod_candidates%ROWTYPE;
 BEGIN
   SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR UPDATE;
   SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
-  IF NOT FOUND OR proposal.approved_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
+  IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
   IF proposal.submitted_by=session_user THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
   IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
   UPDATE release.prod_candidates SET approved_by=session_user,approved_at=now() WHERE revision_id=p_revision_id;
@@ -124,6 +134,72 @@ BEGIN
   INSERT INTO release.target_audit(environment,revision_id,base_revision_id,actor) VALUES('prod',p_revision_id,current_id,session_user);
   RETURN p_revision_id;
 END $$;
+
+CREATE OR REPLACE FUNCTION release.submit_workspace(p_revision_id uuid, p_configs jsonb, p_objects jsonb, p_base uuid, p_actor text, p_title text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+DECLARE current_id uuid;
+BEGIN
+  IF p_actor IS NULL OR p_actor='' OR p_title IS NULL OR length(p_title) NOT BETWEEN 1 AND 120 THEN RAISE EXCEPTION 'invalid workspace submission'; END IF;
+  PERFORM release.assert_revision(p_configs,p_objects);
+  SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR SHARE;
+  IF current_id IS DISTINCT FROM p_base THEN RAISE EXCEPTION 'production target moved'; END IF;
+  INSERT INTO release.revisions(id,configs,objects,created_by) VALUES(p_revision_id,p_configs,p_objects,p_actor);
+  INSERT INTO release.prod_candidates(revision_id,base_revision_id,submitted_by,title) VALUES(p_revision_id,p_base,p_actor,p_title);
+  RETURN p_revision_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION release.approve_workspace(p_revision_id uuid,p_actor text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+DECLARE current_id uuid; proposal release.prod_candidates%ROWTYPE;
+BEGIN
+  SELECT revision_id INTO current_id FROM release.targets WHERE environment='prod' FOR UPDATE;
+  SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
+  IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
+  IF proposal.submitted_by=p_actor THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
+  IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
+  UPDATE release.prod_candidates SET approved_by=p_actor,approved_at=now() WHERE revision_id=p_revision_id;
+  UPDATE release.targets SET revision_id=p_revision_id,base_revision_id=current_id,updated_at=now(),updated_by=p_actor WHERE environment='prod';
+  INSERT INTO release.target_audit(environment,revision_id,base_revision_id,actor) VALUES('prod',p_revision_id,current_id,p_actor);
+  RETURN p_revision_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION release.close_own_workspace(p_revision_id uuid,p_actor text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+BEGIN
+  UPDATE release.prod_candidates SET closed_by=p_actor,closed_at=now()
+  WHERE revision_id=p_revision_id AND submitted_by=p_actor AND approved_at IS NULL AND closed_at IS NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION release.close_workspace(p_revision_id uuid,p_actor text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+BEGIN
+  UPDATE release.prod_candidates SET closed_by=p_actor,closed_at=now()
+  WHERE revision_id=p_revision_id AND approved_at IS NULL AND closed_at IS NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION release.workspace_current() RETURNS TABLE(id uuid,configs jsonb,objects jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+  SELECT r.id,r.configs,r.objects FROM release.targets t JOIN release.revisions r ON r.id=t.revision_id WHERE t.environment='prod'
+$$;
+
+CREATE OR REPLACE FUNCTION release.workspace_revision(p_id uuid) RETURNS TABLE(id uuid,configs jsonb,objects jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+  SELECT r.id,r.configs,r.objects FROM release.revisions r WHERE r.id=p_id
+$$;
+
+CREATE OR REPLACE FUNCTION release.workspace_changes() RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at
+  FROM release.prod_candidates c ORDER BY c.submitted_at DESC LIMIT 100
+$$;
+
+CREATE OR REPLACE FUNCTION release.workspace_change(p_id uuid) RETURNS TABLE(id uuid,title text,state text,submitted_by text,created_at timestamptz,base_revision_id uuid,revision_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$
+  SELECT c.revision_id,c.title,CASE WHEN c.approved_at IS NOT NULL THEN 'approved' WHEN c.closed_at IS NOT NULL THEN 'closed' ELSE 'pending' END,c.submitted_by,c.submitted_at,c.base_revision_id,c.revision_id
+  FROM release.prod_candidates c WHERE c.revision_id=p_id
+$$;
 
 CREATE OR REPLACE FUNCTION release.prod_target() RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, release AS $$

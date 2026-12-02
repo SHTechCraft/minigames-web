@@ -4,15 +4,11 @@ import { z } from "zod";
 import type { Bindings } from "./session.ts";
 import { forward, serviceUrl } from "./services.ts";
 import { archivedLogs, archivedStatus } from "./telemetry.ts";
-import { hasReleaseViewer, productionTarget } from "./release-db.ts";
+import { productionTarget } from "./release-db.ts";
 
 const unavailable = "宿主机代理未连接";
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
-const updateInput = z.strictObject({
-  expected_revision: z.uuid().optional(),
-  force: z.boolean().optional(),
-  no_pull: z.boolean().optional(),
-});
+const updateInput = z.strictObject({ expected_revision: z.uuid() });
 
 async function request(env: Bindings, path: string, body?: unknown) {
   if (!env.HOST_AGENT_URL || !env.HOST_AGENT_TOKEN) throw new HTTPException(503, { message: unavailable });
@@ -29,7 +25,6 @@ async function request(env: Bindings, path: string, body?: unknown) {
 
 export const runtime = new Hono<{ Bindings: Bindings }>();
 runtime.get("/prod/status", async (c) => {
-  const configured = hasReleaseViewer(c.env);
   const [host, target] = await Promise.all([
     request(c.env, "prod/status").catch((error: unknown) => {
       if (!(error instanceof HTTPException) || error.status !== 503) throw error;
@@ -37,31 +32,23 @@ runtime.get("/prod/status", async (c) => {
     }),
     productionTarget(c.env),
   ]);
-  const databaseMode = configured || host?.release_mode === "postgresql";
-  const release = databaseMode ? {
-    release_mode: "postgresql", target_revision: target ?? null,
-    release_ready: host?.release_mode === "postgresql" && target !== undefined,
-  } : {};
-  if (host) return c.json({ ...host, ...release, connected: true });
+  const release = { target_revision: target ?? null, release_ready: host?.release_mode === "postgresql" && target !== undefined };
+  if (host) return c.json({
+    connected: true, ...release, applied_revision: host.applied_revision,
+    players: host.players, servers: host.servers, update: host.update,
+  });
   const archive = await archivedStatus(c.env, "prod");
   return c.json({ ...release, connected: false, ...(archive && { archive }) });
 });
 runtime.post("/prod/update", async (c) => {
-  const body = updateInput.parse(await c.req.json());
-  if (hasReleaseViewer(c.env) || body.expected_revision) {
-    if (body.force || body.no_pull || !body.expected_revision) {
-      throw new HTTPException(400, { message: "数据库发布必须指定已批准版本，且不支持强制更新" });
-    }
-    const [host, target] = await Promise.all([request(c.env, "prod/status"), productionTarget(c.env)]);
-    if (host.release_mode !== "postgresql" || target === undefined) {
-      throw new HTTPException(503, { message: "宿主机或发布数据库未就绪" });
-    }
-    if (target !== body.expected_revision) throw new HTTPException(409, { message: "生产目标版本已变更，请刷新后确认" });
-    return c.json(await request(c.env, "prod/update", { expected_revision: target }));
+  const body = updateInput.safeParse(await c.req.json()).data;
+  if (!body) throw new HTTPException(400, { message: "必须指定已批准的数据库版本" });
+  const [host, target] = await Promise.all([request(c.env, "prod/status"), productionTarget(c.env)]);
+  if (host.release_mode !== "postgresql" || target === undefined) {
+    throw new HTTPException(503, { message: "宿主机或发布数据库未就绪" });
   }
-  const host = await request(c.env, "prod/status");
-  if (host.release_mode === "postgresql") throw new HTTPException(503, { message: "面板未配置生产发布数据库" });
-  return c.json(await request(c.env, "prod/update", body));
+  if (target !== body.expected_revision) throw new HTTPException(409, { message: "生产目标版本已变更，请刷新后确认" });
+  return c.json(await request(c.env, "prod/update", { expected_revision: target }));
 });
 runtime.get("/prod/servers/:id/logs", async (c) => {
   const server = id.parse(c.req.param("id"));

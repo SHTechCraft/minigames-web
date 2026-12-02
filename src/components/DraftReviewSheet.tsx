@@ -12,7 +12,7 @@ export default function DraftReviewSheet({
 }: {
   draft: Draft;
   close: () => void;
-  submitted: (number: number) => void;
+  submitted: (id: string) => void;
 }) {
   const [title, setTitle] = useState("");
   const [sending, setSending] = useState(false);
@@ -42,7 +42,7 @@ export default function DraftReviewSheet({
   return (
     <Dialog
       title="审阅并提交草稿"
-      description={`共 ${patches.length} 个文件存在改动，提交后将创建 Pull Request。`}
+      description={`共 ${patches.length} 个文件存在改动，提交后将创建待审批变更。`}
       sheet
       onClose={() => {
         if (!sending) close();
@@ -57,12 +57,12 @@ export default function DraftReviewSheet({
           setSending(true);
           setError("");
           try {
-            const { number } = await api<{ number: number }>("/api/changes", {
+            const { id } = await api<{ id: string }>("/api/changes", {
               title,
               revision: draft.snapshot.revision,
               changes: draft.changes,
             });
-            submitted(number);
+            submitted(id);
           } catch (cause) {
             setError(commonError(cause));
             setSending(false);
@@ -116,7 +116,7 @@ export default function DraftReviewSheet({
             继续编辑
           </Button>
           <Button variant="solid" type="submit" disabled={sending || !title.trim() || draft.errors.length > 0}>
-            {sending ? "提交中…" : "创建 Pull Request"}
+            {sending ? "提交中…" : "提交变更"}
           </Button>
         </div>
       </form>

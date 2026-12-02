@@ -1,3 +1,5 @@
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
 
@@ -83,12 +85,12 @@ const jarHosts: Record<string, true> = {
 
 function permitted(host: string, allowed: Record<string, true>): boolean {
   const name = host.toLowerCase();
-  if (allowed[name]) return true;
+  if (Object.hasOwn(allowed, name)) return true;
   return allowed === jarHosts && name.endsWith(".githubusercontent.com");
 }
 function checkedUrl(raw: string, allowed: Record<string, true>): URL {
   const url = new URL(raw);
-  if (url.protocol !== "https:" || url.username || url.password || !permitted(url.hostname, allowed)) throw new Error("URL host is not allowed");
+  if (url.protocol !== "https:" || url.port || url.username || url.password || !permitted(url.hostname, allowed)) throw new Error("URL host is not allowed");
   return url;
 }
 
@@ -142,6 +144,32 @@ async function hashJar(url: string): Promise<{ sha256: string; size: number }> {
   }
   return { sha256: Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, "0")).join(""), size };
 }
+export async function downloadLockedJar(url: string, path: string, digest: string, expectedSize?: number) {
+  const response = await request(url, jarHosts, {}, 0, AbortSignal.timeout(JAR_TIMEOUT_MS));
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (declared > JAR_BYTES || !response.body) {
+    await response.body?.cancel();
+    throw new Error("JAR exceeds the download limit or has no body");
+  }
+  const hasher = sha256.create();
+  let size = 0;
+  await pipeline(response.body, async function* (chunks: AsyncIterable<Uint8Array>) {
+    let signature = new Uint8Array();
+    for await (const chunk of chunks) {
+      if (signature.length < 4) {
+        signature = new Uint8Array([...signature, ...chunk.subarray(0, 4 - signature.length)]);
+        if (signature.length === 4 && (signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 3 || signature[3] !== 4)) throw new Error("Not a JAR archive");
+      }
+      size += chunk.length;
+      if (size > JAR_BYTES || (expectedSize !== undefined && size > expectedSize)) throw new Error("JAR exceeds expected size");
+      hasher.update(chunk);
+      yield chunk;
+    }
+    if (signature.length !== 4 || (expectedSize !== undefined && size !== expectedSize) || Buffer.from(hasher.digest()).toString("hex") !== digest) throw new Error("JAR digest or size mismatch");
+  }, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+  return size;
+}
+
 
 function jarName(url: string, fallback: string): string {
   const name = decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "");

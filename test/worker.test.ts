@@ -17,9 +17,10 @@ describe("Hono session boundary", () => {
   it("serves a working session route without contacting GitHub", async () => {
     const response = await app.request("https://panel.test/api/session", {}, {});
     expect(await response.json()).toEqual({
-      login: null, configured: false, githubLogin: null, pocketIdLinked: false, muaLinked: false,
+      accountId: null, login: null, configured: false, githubLogin: null, pocketIdLinked: false, muaLinked: false,
       githubConfigured: false, pocketIdConfigured: false,
       player: null, playerBindConfigured: false, muaNickname: null,
+      permissions: { canView: false, canEdit: false, canApprove: false, canManagePermissions: false },
     });
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
@@ -54,6 +55,13 @@ describe("Hono session boundary", () => {
       method: "POST", headers: { Origin: "https://panel.test" },
     }, oauth);
     expect(unauthenticatedBind.status).toBe(401);
+
+    const pocketLogin = await app.request("https://panel.test/api/auth/login/pocketid", {}, oauth);
+    const pocketLocation = new URL(pocketLogin.headers.get("location")!);
+    expect(pocketLocation.origin + pocketLocation.pathname).toBe("https://id.talexck.com/authorize");
+    expect(pocketLocation.searchParams.get("scope")).toBe("openid");
+    expect(pocketLocation.searchParams.get("nonce")).toBeTruthy();
+    expect(pocketLocation.searchParams.get("code_challenge_method")).toBe("S256");
   });
 
   it("blocks anonymous snapshots and cross-origin mutations", async () => {
@@ -133,13 +141,28 @@ describe("Hono session boundary", () => {
       await expect(exchangeCode(oauth, "mua", "code", undefined, callback)).rejects.toThrow();
     } finally { fetch.mockRestore(); }
   });
+
+  it("uses a GitHub token only for identity exchange", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ access_token: "ephemeral-token" }))
+      .mockResolvedValueOnce(Response.json({ id: 42, login: "fixture-user" }));
+    try {
+      expect(await exchangeCode(oauth, "github", "code", "verifier", "https://panel.test/api/auth/callback/github"))
+        .toEqual({ provider: "github", subject: "42", login: "fixture-user" });
+      expect(Object.fromEntries(fetch.mock.calls[0]![1]?.body as URLSearchParams)).toMatchObject({
+        code_verifier: "verifier",
+      });
+      expect(new Headers(fetch.mock.calls[1]![1]?.headers).get("Authorization")).toBe("Bearer ephemeral-token");
+    } finally { fetch.mockRestore(); }
+  });
 });
 
 describe("runtime boundary", () => {
   it("keeps status available and refuses mutations without the host agent", async () => {
     const status = await runtime.request("https://panel.test/prod/status", {}, {});
-    expect(await status.json()).toEqual({ connected: false });
-    expect((await runtime.request("https://panel.test/prod/update", { method: "POST", body: "{}" }, {})).status).toBe(503);
+    expect(await status.json()).toEqual({ connected: false, release_ready: false, target_revision: null });
+    const body = JSON.stringify({ expected_revision: "11111111-1111-4111-8111-111111111111" });
+    expect((await runtime.request("https://panel.test/prod/update", { method: "POST", body }, {})).status).toBe(503);
     expect((await runtime.request("https://panel.test/dev/status", {}, {})).status).toBe(404);
   });
 

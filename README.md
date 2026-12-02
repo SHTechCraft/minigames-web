@@ -1,6 +1,6 @@
 # SHTechCraft 小游戏运维面板
 
-React + Vite 前端和 Hono API 由同一个 Node.js 服务提供。配置、草稿和运行数据分开：GitHub 保存配置与变更，浏览器会话保存未提交草稿，PostgreSQL 分别保存账号绑定和可选的日志、状态归档。
+React + Vite 前端和 Hono API 由同一个 Node.js 服务提供。PostgreSQL 保存账号权限、配置版本和审批记录，也可保存运行状态和日志归档。文件内容保存在私有 OSS；未提交的草稿保存在浏览器会话内。Web 不读取 Git 仓库，也不创建 PR；GitHub 只提供可选登录。
 
 ## 本地运行
 
@@ -18,23 +18,31 @@ pnpm dev
 | 用途 | 回调路径 |
 |---|---|
 | MUA Union 主登录 | `/api/auth/callback/mua` |
-| GitHub 登录或授权仓库操作 | `/api/auth/callback/github` |
-| Pocket ID 可选绑定（`https://id.talexck.com`） | `/api/auth/callback/pocketid` |
+| GitHub 可选登录或绑定 | `/api/auth/callback/github` |
+| Pocket ID 登录或绑定（`https://id.talexck.com`） | `/api/auth/callback/pocketid` |
 
-回调路径均以 `PUBLIC_ORIGIN` 为前缀。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 向联盟联系人 @ff98sha 登记回调 URL，取得 `MUA_CLIENT_ID` 和 `MUA_CLIENT_SECRET`。GitHub App 需安装到目标仓库，允许 Contents、Pull requests 读写，Actions、Issues 可读。目标仓库默认 `TalexCK/shtechcraft-server`，默认分支由 GitHub API 读取。
+回调路径均以 `PUBLIC_ORIGIN` 为前缀。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 登记回调 URL，取得 `MUA_CLIENT_ID` 和 `MUA_CLIENT_SECRET`。已开启的 GitHub 登录只需 OAuth 客户端凭据，不需要安装到配置仓库或授权仓库权限。
 
-MUA 登录后，在大厅执行 `/secret`，到 `/account` 填写游戏内玩家名（区分大小写）和返回的 Secret。一位玩家只能绑定一个 MUA 账号，可在网页解绑；工作台仍需 GitHub 仓库权限。已有 GitHub 绑定的旧账号应先从 GitHub 登录，再关联 MUA。
+MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小写的玩家名和 Secret。一位玩家只能绑定一个 MUA 账号，可在网页解绑。已有 GitHub 或 Pocket ID 账号应在账号页关联 MUA，不要另建账号。绑定玩家不是取得 Web 配置权限的前置条件。
 
-账号页预留 LuckPerms 入口，当前不读写 LuckPerms 库；后续写操作应经过 LuckPerms API，不应直接改 PostgreSQL 权限表。
+把有权管理账号的 Pocket ID 用户 `sub`（OIDC subject，不是用户名或邮箱）写入服务端 `PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS`，多个值用逗号分隔。管理员可直接用 Pocket ID 登录，也可在现有账号内绑定同一个 Pocket ID 身份。允许列表为空时，无人可管理权限。
 
-部署前在独立身份库执行 `ops/identity/setup.sql`。Web 和生产大厅的 `SHTCSecret` 插件使用同一个私有 `SECRET_SALT`；已有私有值则复用，否则用 `openssl rand -hex 32` 生成，并通过 Scheduler 的环境传给大厅。不要使用插件公开的内置默认盐。绑定不使用 Host Agent。
+管理员在「账号与权限」查看用户，并按已验证的 MUA 身份授予或撤回下列权限。仅有 Pocket ID 但未关联 MUA 的用户可以管理权限（若在允许列表中），不自动获得工作台权限。授权变更从下一次 API 请求生效；系统不读写 LuckPerms。
+
+| 权限 | 能力 |
+|---|---|
+| `admin.view` | 读取配置、运行状态及变更 |
+| `admin.server` | 查看、编辑、提交候选，可关闭自己的候选 |
+| `admin.superadmin` | 查看、批准或关闭变更，可触发已批准版本的生产更新；不能批准自己提交的候选 |
+
+部署前在独立身份库执行 `ops/identity/setup.sql`。Web 的 `SECRET_SALT` 必须与生产大厅插件实际使用的值一致；保持现有 `/secret` 逻辑。玩家绑定不使用 Host Agent。
 
 ## 部署到国内服务器
 
-1. 配置服务器网络：网站需出站访问 MUA、GitHub、启用的 Pocket ID 和资源上游。如需实时状态或生产更新，再配置到 Host Agent 的连接。归档库不能替代账号授权或 GitHub。
+1. 配置服务器网络：网站需出站访问启用的登录提供方、PostgreSQL、OSS 和资源上游。实时状态或从 Web 触发生产更新才需要 Host Agent。
 2. 在网站服务的 `.env` 或服务管理器密钥中设置 `PUBLIC_ORIGIN=https://<面板域名>`、`HOST=127.0.0.1`、`PORT=3000` 和登录凭据。不要给密钥加 `VITE_` 前缀。
 3. `pnpm install --frozen-lockfile && pnpm build` 后以非 root 账户运行 `pnpm start`，进程工作目录是项目根目录。用 Nginx / Caddy 终止 HTTPS 并反代 `127.0.0.1:3000`；面板只信任显式 `PUBLIC_ORIGIN`，不以客户端提供的反代头确定 OAuth 回调或 Cookie 安全属性。
-4. 如需启停、指令或生产更新，通过专网或受认证的 HTTPS 反代暴露游戏宿主机的 `host-agent`，仅在服务端配置 `HOST_AGENT_URL` 和 `HOST_AGENT_TOKEN`。不要开放 `25580`、调度器控制端口或数据库到公网。
+4. 若启用实时状态、日志或从 Web 触发生产更新，通过专网或受认证的 HTTPS 反代连接游戏宿主机的 `host-agent`，仅在服务端配置 `HOST_AGENT_URL` 和 `HOST_AGENT_TOKEN`。不要公开调度器控制端口。未配置时仍可通过 Web 审批，再在游戏内执行 `/network update`。
 5. 如需离线仍能看数据，按 [`ops/telemetry/README.md`](ops/telemetry/README.md) 建独立归档库与三种账号。网站只配置读账号的 `TELEMETRY_DATABASE_URL`；collector 在游戏宿主机使用写账号。宿主机离线只读取最后归档，不启停服务。
 6. 上传凭据只注入 Web 后端；浏览器使用后端签发的短时 URL 直接向 OSS 上传，不经过 Web 转发。下方列出存储和短链的配置。
 
@@ -42,7 +50,7 @@ MUA 登录后，在大厅执行 `/secret`，到 `/account` 填写游戏内玩家
 
 ### 私有 OSS 与材质包短链
 
-- Web：按 [`.env.example`](.env.example) 配置 `OSS_PACKS_*`（材质包）和 `OSS_CAS_*`（地图、私有 JAR），最好使用两个仅能读对象元数据、上传及取消分片的独立 RAM 账号。阿里云使用浏览器可访问的 HTTPS S3 兼容端点（如 `https://s3.oss-cn-shanghai.aliyuncs.com`、地区 `cn-shanghai`、virtual-hosted）；新账号如受公网默认域名限制，按阿里云要求使用已配置 HTTPS 的兼容访问域名。不要将 AK/SK 放进前端或镜像。
+- Web：按 [`.env.example`](.env.example) 配置 `OSS_PACKS_*` 和 `OSS_CAS_*`。CAS 账号需要读取和写入对应前缀的对象；材质包账号需要查询对象元数据、上传及取消分片。阿里云使用客户端可访问的 HTTPS S3 兼容端点；按供应商要求选择地区与路径风格。不要将 AK/SK 放进前端或镜像。
 - `packs` 和 `cas` 可以使用同一个私有 Bucket。实际 S3 对象位于 `shtechcraft/packs/` 和 `shtechcraft/cas/`，发布清单保存相对于 `shtechcraft/` 的键。使用支持 S3 路径风格的端点时，将两个 Profile 的 `FORCE_PATH_STYLE` 都设为 `true`。
 - Bucket 的 CORS 仅允许面板域名的 `PUT`，允许预签名所需请求头，并暴露响应头 `ETag`，用于完成分片。
 - OSS 权限需让 `HeadObject` 能区分「对象不存在」与「没有权限」；`403` 不会作为可上传处理。两个 Bucket 可配置清理未完成分片的生命周期规则。分片完成前会再检查同键对象，但不能依赖 OSS S3 兼容接口提供原子条件完成。
@@ -52,11 +60,11 @@ MUA 登录后，在大厅执行 `/secret`，到 `/account` 填写游戏内玩家
 
 PostgreSQL 保存不可变候选、审批记录和已批准目标；签名进程把短时链接写回数据库，Scheduler 按链接从 OSS 直下。没有测试服、额外端口或 Dev 审批前置。
 
-1. 在总 PostgreSQL 实例上创建配置库，用 `psql service=release_admin -f ops/release/setup.sql` 初始化。分别设置 `minigames_release_prod`（Scheduler）、`minigames_release_signer`、`minigames_release_viewer`、`minigames_release_submitter` 和 `minigames_release_approver` 的独立凭据。提交和审批凭据由不同人员持有。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
-2. 独立运行 `pnpm start:release-signer`，也可用同一个 Docker 镜像运行 `node worker/release-signer-node.ts` 并设置失败重启。签名进程使用 `MINIGAMES_RELEASE_SIGNER_DB_URL` 或权限为 `0600` 的同名 `_FILE`，以及仅有 CAS 下载权限的 `OSS_CAS_*`。Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL` 或 `_FILE`，只读取已批准目标，不能审批。
+1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。分别为 `minigames_release_prod`（游戏机）、`minigames_release_signer`、`minigames_release_viewer`、`minigames_release_submitter` 和 `minigames_release_approver` 设置独立的凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
+2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。独立运行 `pnpm start:release-signer`（也可用相同镜像运行 `node worker/release-signer-node.ts`），使用 `MINIGAMES_RELEASE_SIGNER_DB_URL` 或 `_FILE`，以及仅能下载 CAS 对象的凭据。连接串文件权限为 `0600`。
 3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
-4. 审批账号先查询 `SELECT release.review_prod_candidate('<新UUID>');`，核对后再执行 `SELECT release.approve_prod('<新UUID>');`。只有审批成功才会写入生产目标；如果基准已变，必须重新提交。现阶段通过 SQL 审批，GitHub PR 审阅或合并不直接发布到数据库生产服。
-5. 首次在生产游戏机按游戏仓文档启用 `MINIGAMES_RELEASE_DB_URL` 或 `_FILE`。之后「变更 → 触发生产服更新」只会应用确认时显示的已批准 UUID；也可由游戏内 `/network update` 检查已批准目标。现有 Git 模式未启用数据库时仍可继续运行。
+4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。后续配置在 Web 编辑并提交，提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
+5. 按游戏仓文档启用 `MINIGAMES_RELEASE_DB_URL` 或 `_FILE`。游戏内 `/network update`、或（已连接 Host Agent 时）Web 的「触发生产服更新」均只应用 PostgreSQL 中已批准的 UUID。不要在批准首个目标之前停掉旧配置。
 
 ### Docker
 
@@ -83,4 +91,4 @@ pnpm test
 pnpm build
 ```
 
-真实 schema 回归从相邻的 `../minigames/shtechcraft-minigames` 读取生产配置样本。仅本地构建不会创建远端 PR、运行 OSS 迁移或切换生产数据库。
+真实 schema 回归从相邻的 `../minigames/shtechcraft-minigames` 读取生产配置样本。本地构建不会写入线上 OSS 或修改生产数据库。

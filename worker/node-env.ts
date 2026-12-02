@@ -9,5 +9,5 @@ export function apiBindings(env: NodeJS.ProcessEnv): Bindings {
     }
     origin = url.origin;
   }
-  return { ...env, PUBLIC_ORIGIN: origin, TARGET_REPOSITORY: env.TARGET_REPOSITORY || 'TalexCK/shtechcraft-server' };
+  return { ...env, PUBLIC_ORIGIN: origin };
 }

@@ -7,9 +7,11 @@ psql service=identity_admin -f ops/identity/setup.sql
 psql service=identity_admin
 ```
 
-在 `psql` 会话执行 `\password minigames_identity`，生成独立密码。`IDENTITY_DATABASE_URL` 仅配置在 Node.js 服务端；跨主机连接使用专网或启用 `sslmode=verify-full`。不要把连接串、OAuth Client Secret 或 GitHub token 放在命令行或 Git 中。已有身份库重新执行 `setup.sql` 即可升级，保留已有绑定。
+在 `psql` 会话执行 `\password minigames_identity`，生成独立密码。`IDENTITY_DATABASE_URL` 仅配置在 Node.js 服务端；跨主机连接使用专网或启用 `sslmode=verify-full`。不要把连接串或 OAuth Client Secret 放在命令行或 Git 中。已有身份库重新执行 `setup.sql` 即可升级，保留已有绑定。
 
-MUA 或 GitHub 首次登录创建账号，另一种登录方式应从该账号内绑定。Pocket ID 只提供可选关联，不授予面板权限。OAuth 绑定依据为提供方验证的 subject，不使用昵称或邮箱；MUA 的 `CODE:ID` 不等于 Minecraft UUID。一个 subject 不能绑定到多个账号；面板不自动合并账号。GitHub token 只保存在短时有效的加密 HttpOnly Cookie 中。
+MUA、GitHub 或 Pocket ID 首次登录创建账号，其他登录方式应从该账号内绑定。OAuth 绑定依据为提供方验证的 subject，不使用昵称或邮箱；MUA 的 `CODE:ID` 不等于 Minecraft UUID。一个 subject 不能绑定到多个账号；面板不自动合并账号。GitHub 只用于身份展示，不保存或使用用户 token。
+
+面板权限绑定稳定的 MUA subject：`admin.view` 可查看，`admin.server` 可编辑，`admin.superadmin` 可审批；任一权限均包含查看。`PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS` 是以逗号分隔的已验证 Pocket ID subject，仅允许这些账号管理上述授权，不自动授予配置权限，也不能经授权接口添加 Pocket ID 管理员。
 
 绑定要求已有 MUA 账号，提交游戏内的准确玩家名和 `/secret` 输出。`/secret` 证明的是玩家名，不返回 Minecraft UUID；Web 不推算 UUID，也不将该绑定用作 LuckPerms 权限依据。数据库按不区分大小写的玩家名保持一对一，账号页可解绑。
 
