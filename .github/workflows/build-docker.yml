@@ -1,0 +1,44 @@
+name: Build Docker image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Docker archive
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: minigames-web:artifact
+          outputs: type=docker,dest=${{ runner.temp }}/minigames-web.tar
+      - name: Smoke test image
+        run: |
+          docker load --input "$RUNNER_TEMP/minigames-web.tar"
+          test -z "$(docker image inspect minigames-web:artifact --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E '(^|_)(DATABASE_URL|SECRET|TOKEN|CLIENT_SECRET|PRIVATE_KEY)=' || true)"
+          docker run --rm minigames-web:artifact test ! -e /app/.env
+          docker run --detach --rm --name minigames-web-smoke \
+            --publish 127.0.0.1:39123:3000 \
+            --env PUBLIC_ORIGIN=http://127.0.0.1:39123 \
+            minigames-web:artifact
+          trap 'docker stop minigames-web-smoke >/dev/null 2>&1 || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 \
+            http://127.0.0.1:39123/api/session | jq -e '.login == null and .configured == false'
+          curl -fsS http://127.0.0.1:39123/account | grep -q '<title>SHTechCraft</title>'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:39123/api/snapshot)" = 401
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minigames-web-docker-amd64
+          path: ${{ runner.temp }}/minigames-web.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

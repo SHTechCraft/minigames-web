@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkUpgrades, resolveResource, searchResources } from "../worker/resolver.ts";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+function reply(body: unknown, status = 200, headers?: HeadersInit): Response {
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers });
+}
+
+describe("resource search", () => {
+  it("uses compatibility filters and isolates an unavailable provider", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.modrinth.com") {
+        const facets = JSON.parse(url.searchParams.get("facets")!);
+        expect(facets).toContainEqual(["categories:velocity"]);
+        expect(facets).not.toContainEqual(["versions:1.21.4"]);
+        return reply({ hits: [{ project_id: "p1", slug: "proxy", title: "Proxy", description: "A proxy plugin" }] });
+      }
+      if (url.hostname === "hangar.papermc.io") throw new Error("offline");
+      return reply([]);
+    });
+    globalThis.fetch = fetch as typeof globalThis.fetch;
+
+    const result = await searchResources({ q: "proxy", loader: "velocity", gameVersion: "1.21.4" }, {});
+    expect(result.items.map((item) => item.id)).toEqual(["p1"]);
+    expect(result.unavailable).toEqual(expect.arrayContaining(["curseforge", "hangar"]));
+    expect(fetch.mock.calls.every(([, init]) => (init as RequestInit).redirect === "manual" && !new Headers((init as RequestInit).headers).has("cookie"))).toBe(true);
+  });
+});
+
+describe("resource resolution", () => {
+  it("resolves a locked Modrinth file and required dependencies", async () => {
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/project/proj/version")) return reply([{ id: "v1", version_number: "2.0", files: [{ url: "https://cdn.modrinth.com/data/proj/versions/v1/plugin.jar", filename: "plugin.jar", primary: true, hashes: { sha256: "a".repeat(64) } }], dependencies: [{ dependency_type: "required", project_id: "dep" }, { dependency_type: "optional", project_id: "ignored" }] }]);
+      if (url.includes("/projects?")) return reply([{ id: "dep", slug: "library", title: "Library", description: "Required", project_type: "plugin" }]);
+      throw new Error(`unexpected ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const result = await resolveResource({ candidate: { provider: "modrinth", id: "proj", title: "Plugin", url: "https://modrinth.com/plugin/proj" }, loader: "paper", gameVersion: "1.21.4", mode: "locked" }, {});
+    expect(result.resource).toMatchObject({ target: "plugin.jar", sha256: "a".repeat(64), source: { type: "url" } });
+    expect(result.dependencies).toHaveLength(1);
+    expect(result.dependencies[0]?.id).toBe("dep");
+  });
+
+  it("reports CurseForge files whose authors block downloads", async () => {
+    globalThis.fetch = vi.fn(async () => reply({ data: [{ id: 12, displayName: "Blocked 1.0", fileName: "blocked.jar", fileLength: 10, fileDate: "2026-01-01", downloadUrl: null, gameVersions: ["1.21.4"] }] })) as typeof globalThis.fetch;
+    const result = await resolveResource({ candidate: { provider: "curseforge", id: "42", title: "Blocked", url: "https://www.curseforge.com/minecraft/mc-mods/blocked" }, loader: "fabric", gameVersion: "1.21.4", mode: "locked" }, { CURSEFORGE_API_KEY: "test" });
+    expect(result.requiresUpload).toContain("blocks automatic downloads");
+    expect(result.resource).toBeUndefined();
+  });
+
+  it("locks the GitHub JAR behind a pasted Spigot external resource, even in follow-latest mode", async () => {
+    const jarUrl = "https://github.com/org/repo/releases/download/v1/external.jar";
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/v2/resources/1234")) return reply({ id: 1234, name: "External", external: true, testedVersions: ["1.21"], file: { url: jarUrl } });
+      if (url.endsWith("/versions/latest")) return reply({ id: 12 });
+      if (url === jarUrl) return new Response(new Uint8Array([80, 75, 3, 4]));
+      throw new Error(`unexpected ${url}`);
+    }) as typeof globalThis.fetch;
+    const result = await resolveResource({ url: "https://www.spigotmc.org/resources/external.1234/", loader: "paper", gameVersion: "1.21.4", mode: "latest" }, {});
+    expect(result).toMatchObject({ id: "1234", resource: { target: "external.jar", source: { type: "url", url: jarUrl }, size: 4 } });
+    expect(result.resource?.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("probes Paper core builds without downloading a known digest", async () => {
+    globalThis.fetch = vi.fn(async () => reply([{ id: 120, downloads: { "server:default": { name: "paper.jar", size: 10, checksums: { sha256: "c".repeat(64) }, url: "https://fill.papermc.io/paper.jar" } } }])) as typeof globalThis.fetch;
+    const result = await resolveResource({ url: "https://papermc.io/software/paper", loader: "paper", gameVersion: "1.21.4", mode: "locked" }, {});
+    expect(result.resource?.sha256).toBe("c".repeat(64));
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects redirects from an allowed JAR host to an unknown host", async () => {
+    globalThis.fetch = vi.fn(async () => reply("", 302, { location: "https://127.0.0.1/private.jar" })) as typeof globalThis.fetch;
+    await expect(resolveResource({ url: "https://github.com/org/repo/releases/download/v1/file.jar", loader: "paper", gameVersion: "1.21.4", mode: "locked" }, {})).rejects.toThrow("URL host is not allowed");
+  });
+});
+
+describe("upgrade checks", () => {
+  it("distinguishes latest, local and pinned bundle files without writing", async () => {
+    globalThis.fetch = vi.fn(async () => reply([{ id: "v", version_number: "1", files: [], dependencies: [] }])) as typeof globalThis.fetch;
+    const result = await checkUpgrades({ targetVersion: "1.21.5", items: [
+      { kind: "plugins", key: "latest/1.21.4", bundle: { files: [{ target: "p.jar", source: { type: "modrinth_latest", project: "p", loader: "paper", game_version: "1.21.4" } }] } },
+      { kind: "plugins", key: "local/1.21.4", bundle: { files: [{ target: "a.jar", source: { type: "file", path: "depend/a.jar" } }] } },
+      { kind: "plugins", key: "locked/1.21.4", bundle: { files: [{ target: "a.jar", sha256: "b".repeat(64), source: { type: "url", url: "https://cdn.modrinth.com/a.jar" } }] } },
+    ] }, {});
+    const latestSource = result.items[0]?.bundle?.files[0]?.source;
+    expect(latestSource?.game_version).toBe("1.21.5");
+    expect(result.items[0]?.key).toBe("latest/1.21.5");
+    expect(result.items[1]?.reason).toContain("local files");
+    expect(result.items[2]?.reason).toContain("pinned");
+  });
+});

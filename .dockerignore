@@ -1,0 +1,11 @@
+.git
+.github
+.env*
+node_modules
+dist
+ops
+test
+.wrangler
+*.tsbuildinfo
+.DS_Store
+README.md
