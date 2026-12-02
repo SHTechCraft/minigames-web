@@ -1,13 +1,12 @@
-import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { z } from "zod";
-import { accountForIdentity, decidePlayerLink, exchangeCode, identitySummary, linkIdentity, listPlayerLinks, playerForAccount, playerLinkForAccount, playerName, provider, requestPlayerLink, unlinkPlayer } from "./identity.ts";
+import { accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, playerForAccount, playerName, provider, unlinkPlayer } from "./identity.ts";
 import type { Provider } from "./identity.ts";
-import { findOnlinePlayer } from "./runtime.ts";
+import { playerSecretFormat, verifyPlayerSecret } from "./player-secret.ts";
 import type { OssUploadEnv } from "./oss-upload.ts";
 import type { ReleaseViewerEnv } from "./release-db.ts";
 
@@ -15,9 +14,9 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
   PUBLIC_ORIGIN?: string;
   SESSION_SECRET?: string;
   IDENTITY_DATABASE_URL?: string;
-  PLAYER_LINK_TOKEN?: string;
-  QQ_CLIENT_ID?: string;
-  QQ_CLIENT_SECRET?: string;
+  SECRET_SALT?: string;
+  MUA_CLIENT_ID?: string;
+  MUA_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   POCKET_ID_CLIENT_ID?: string;
@@ -52,12 +51,13 @@ function cookieOptions(c: Context<Env>) {
 }
 
 const configured = (env: Bindings, name: Provider) => {
-  const credentials = name === "qq" ? [env.QQ_CLIENT_ID, env.QQ_CLIENT_SECRET]
+  const credentials = name === "mua" ? [env.MUA_CLIENT_ID, env.MUA_CLIENT_SECRET]
     : name === "github" ? [env.GITHUB_CLIENT_ID, env.GITHUB_CLIENT_SECRET]
     : [env.POCKET_ID_CLIENT_ID, env.POCKET_ID_CLIENT_SECRET];
   return Boolean(credentials.every(Boolean));
 };
 const sessionConfigured = (env: Bindings) => Boolean(env.IDENTITY_DATABASE_URL && (env.SESSION_SECRET?.length ?? 0) >= 32);
+const configuredPlayerSalt = (value?: string) => value && value.trim().length >= 32 ? value : undefined;
 
 async function encryptionKey(env: Bindings) {
   if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) throw new Error("Session secret is not configured");
@@ -94,41 +94,16 @@ async function begin(c: Context<Env>, name: Provider, mode: "login" | "link", ac
   const verifier = name === "github" || name === "pocketid" ? crypto.randomUUID() + crypto.randomUUID() : undefined;
   const nonce = name === "pocketid" ? crypto.randomUUID() : undefined;
   await writeCookie(c, flowCookie, Object.fromEntries(Object.entries({ state, provider: name, mode, accountId, verifier, nonce }).filter((entry) => entry[1] !== undefined)) as Record<string, string>, 600);
-  const query = new URLSearchParams({ client_id: name === "qq" ? c.env.QQ_CLIENT_ID! : name === "github" ? c.env.GITHUB_CLIENT_ID! : c.env.POCKET_ID_CLIENT_ID!, redirect_uri: callbackUri(c, name), state, response_type: "code" });
-  if (name === "qq") query.set("scope", "get_user_info");
+  const query = new URLSearchParams({ client_id: name === "mua" ? c.env.MUA_CLIENT_ID! : name === "github" ? c.env.GITHUB_CLIENT_ID! : c.env.POCKET_ID_CLIENT_ID!, redirect_uri: callbackUri(c, name), state, response_type: "code" });
   if (name === "pocketid") { query.set("scope", "openid"); query.set("nonce", nonce!); }
   if (verifier) {
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier)));
     query.set("code_challenge", btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""));
     query.set("code_challenge_method", "S256");
   }
-  const endpoint = name === "qq" ? "https://graph.qq.com/oauth2.0/authorize" : name === "github" ? "https://github.com/login/oauth/authorize" : "https://id.talexck.com/authorize";
+  const endpoint = name === "mua" ? "https://skin.mualliance.ltd/api/union/oauth2/authorize" : name === "github" ? "https://github.com/login/oauth/authorize" : "https://id.talexck.com/authorize";
   return c.redirect(`${endpoint}?${query}`, mode === "link" ? 303 : 302);
 }
-
-const playerLinkToken = /^[A-Za-z0-9_-]{32,128}$/;
-
-function bridgeAuthorized(c: Context<Env>, expected: string) {
-  const supplied = c.req.header("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/)?.[1];
-  return !!supplied && supplied.length === expected.length
-    && timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
-}
-
-export const bridge = new Hono<Env>();
-bridge.use("*", async (c, next) => {
-  const token = c.env.PLAYER_LINK_TOKEN ?? "";
-  if (!playerLinkToken.test(token)) return c.json({ error: "玩家绑定未配置" }, 503);
-  if (!bridgeAuthorized(c, token)) return c.json({ error: "未授权" }, 401);
-  await next();
-});
-bridge.get("/player-links", async (c) => c.json({ requests: await listPlayerLinks(c.env) }));
-bridge.post("/player-links/:id", bodyLimit({ maxSize: 256 }), async (c) => {
-  const id = z.string().uuid().parse(c.req.param("id"));
-  const { uuid, decision } = z.strictObject({ uuid: z.guid(), decision: z.enum(["confirm", "cancel"]) })
-    .parse(await c.req.json());
-  if (!await decidePlayerLink(c.env, id, uuid, decision)) return c.json({ error: "绑定请求已失效或冲突" }, 409);
-  return c.json({ ok: true });
-});
 
 export const auth = new Hono<Env>();
 auth.get("/session", async (c) => {
@@ -136,42 +111,37 @@ auth.get("/session", async (c) => {
   const links = current ? await identitySummary(c.env, current.accountId) : [];
   const player = current ? await playerForAccount(c.env, current.accountId) : null;
   const ready = sessionConfigured(c.env);
-  const qq = links.find((link) => link.provider === "qq");
+  const mua = links.find((link) => link.provider === "mua");
   return c.json({
-    login: current?.login ?? null, configured: ready && configured(c.env, "qq"),
+    login: current?.login ?? null, configured: ready && configured(c.env, "mua"),
     player,
-    playerBindConfigured: Boolean(ready && c.env.HOST_AGENT_URL && c.env.HOST_AGENT_TOKEN && playerLinkToken.test(c.env.PLAYER_LINK_TOKEN ?? "")),
-    qqNickname: qq?.nickname ?? null,
-    playerLink: current && !player ? await playerLinkForAccount(c.env, current.accountId) : null,
+    playerBindConfigured: Boolean(ready && configuredPlayerSalt(c.env.SECRET_SALT)),
+    muaNickname: mua?.nickname ?? null,
     githubLogin: current?.githubToken ? current.githubLogin ?? null : null,
-    qqLinked: Boolean(qq),
+    muaLinked: Boolean(mua),
     pocketIdLinked: links.some((link) => link.provider === "pocketid"),
     githubConfigured: ready && configured(c.env, "github"), pocketIdConfigured: ready && configured(c.env, "pocketid"),
   });
 });
-auth.post("/auth/link/player", bodyLimit({ maxSize: 128 }), async (c) => {
+auth.post("/auth/link/player", bodyLimit({ maxSize: 256 }), async (c) => {
   const current = await readSession(c);
   if (!current) return c.json({ error: "请先登录" }, 401);
-  if (!c.env.HOST_AGENT_URL || !c.env.HOST_AGENT_TOKEN || !playerLinkToken.test(c.env.PLAYER_LINK_TOKEN ?? "")) return c.json({ error: "玩家绑定未配置" }, 503);
-  const input = z.strictObject({ player: playerName })
+  const salt = configuredPlayerSalt(c.env.SECRET_SALT);
+  if (!salt) return c.json({ error: "玩家绑定未配置" }, 503);
+  const input = z.strictObject({ player: playerName, secret: z.string().regex(playerSecretFormat) })
     .safeParse(await c.req.json().catch(() => null)).data;
-  if (!input) return c.json({ error: "玩家 ID 无效" }, 400);
-  const links = await identitySummary(c.env, current.accountId);
-  const qq = links.find((link) => link.provider === "qq");
-  if (!qq) return c.json({ error: "请先绑定 QQ" }, 403);
-  if (!qq.nickname) return c.json({ error: "请重新授权 QQ 以获取昵称" }, 409);
-  const player = await findOnlinePlayer(c.env, input.player);
-  if (!player) return c.json({ error: "请保持该角色在生产服在线，再提交绑定" }, 409);
-  if (!await requestPlayerLink(c.env, current.accountId, player.uuid, player.username)) {
-    return c.json({ error: "该 QQ、角色已有绑定或绑定请求，请稍后重试" }, 409);
-  }
-  return c.json({ ok: true }, 202);
+  if (!input) return c.json({ error: "玩家 ID 或 Secret 格式不正确" }, 400);
+  if (!verifyPlayerSecret(salt, input.player, input.secret)) return c.json({ error: "玩家 ID 或 Secret 不正确" }, 403);
+  const status = await bindPlayer(c.env, current.accountId, input.player);
+  if (status === "mua_required") return c.json({ error: "请先绑定 MUA" }, 403);
+  if (status === "conflict") return c.json({ error: "该 MUA 账号或玩家已绑定" }, 409);
+  return c.json({ ok: true });
 });
 auth.post("/auth/unlink/player", bodyLimit({ maxSize: 128 }), async (c) => {
   const current = await readSession(c);
   if (!current) return c.json({ error: "请先登录" }, 401);
-  const { uuid } = z.strictObject({ uuid: z.guid() }).parse(await c.req.json());
-  if (!await unlinkPlayer(c.env, current.accountId, uuid)) return c.json({ error: "该玩家未绑定到当前账号" }, 404);
+  const { player } = z.strictObject({ player: playerName }).parse(await c.req.json());
+  if (!await unlinkPlayer(c.env, current.accountId, player)) return c.json({ error: "该玩家未绑定到当前账号" }, 404);
   return c.json({ ok: true });
 });
 auth.post("/auth/logout", (c) => {
@@ -180,7 +150,8 @@ auth.post("/auth/logout", (c) => {
   return c.json({ ok: true });
 });
 auth.get("/auth/login/:provider", async (c) => {
-  const name = z.enum(["qq", "github"]).parse(c.req.param("provider"));
+  const name = z.enum(["mua", "github"]).safeParse(c.req.param("provider")).data;
+  if (!name) return c.notFound();
   return begin(c, name, "login");
 });
 auth.post("/auth/link/:provider", async (c) => {
@@ -209,7 +180,7 @@ auth.get("/auth/callback/:provider", async (c) => {
     }
     const accountId = await accountForIdentity(c.env, identity);
     await writeCookie(c, sessionCookie, {
-      accountId, login: identity.login ?? "QQ 用户",
+      accountId, login: identity.login ?? identity.nickname ?? "MUA 用户",
       ...(name === "github" ? { githubToken: identity.token!, githubLogin: identity.login! } : {}),
     }, 3600);
     return c.redirect("/");

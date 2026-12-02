@@ -1,20 +1,19 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 import { api, commonError } from "../api.ts";
 import { Alert, Badge, Button, Card, CardHeader, Dialog, Field, Input, buttonClasses } from "./ui/index.tsx";
-import { ArrowUpRightIcon, BrandMark, LoaderIcon, ShieldIcon } from "./ui/icons.tsx";
+import { ArrowUpRightIcon, BrandMark, ShieldIcon } from "./ui/icons.tsx";
 
 export type AccountSession = {
   login: string | null;
   configured: boolean;
   githubLogin: string | null;
   pocketIdLinked: boolean;
-  qqLinked: boolean;
-  qqNickname: string | null;
+  muaLinked: boolean;
+  muaNickname: string | null;
   githubConfigured: boolean;
   pocketIdConfigured: boolean;
-  player: { uuid: string; name: string } | null;
+  player: { name: string } | null;
   playerBindConfigured: boolean;
-  playerLink: { name: string; status: "pending" | "cancelled" | "expired" | "conflict" } | null;
 };
 
 function LinkAccount({
@@ -22,7 +21,7 @@ function LinkAccount({
   label,
   primary = false,
 }: {
-  provider: "github" | "pocketid" | "qq";
+  provider: "github" | "pocketid" | "mua";
   label: string;
   primary?: boolean;
 }) {
@@ -35,12 +34,6 @@ function LinkAccount({
   );
 }
 
-const linkStatus = {
-  cancelled: "玩家已取消请求",
-  expired: "绑定请求已过期",
-  conflict: "该 QQ 或角色已绑定",
-};
-
 export default function Account({
   session,
   status,
@@ -52,17 +45,9 @@ export default function Account({
 }) {
   const [error, setError] = useState("");
   const [playerName, setPlayerName] = useState("");
+  const [playerSecret, setPlayerSecret] = useState("");
   const [pending, setPending] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
-  const awaiting = !session?.player && session?.playerLink?.status === "pending";
-  const refresh = useEffectEvent(reload);
-
-  useEffect(() => {
-    if (!awaiting) return;
-    const timer = window.setInterval(() => refresh(), 2500);
-    return () => window.clearInterval(timer);
-  }, [awaiting]);
-
   if (!session) return null;
 
   if (!session.login) {
@@ -83,8 +68,8 @@ export default function Account({
 
           <div className="grid gap-2.5">
             {session.configured && (
-              <a className={buttonClasses("solid", "md", "w-full justify-between no-underline")} href="/api/auth/login/qq">
-                <span>使用 QQ 登录</span>
+              <a className={buttonClasses("solid", "md", "w-full justify-between no-underline")} href="/api/auth/login/mua">
+                <span>使用 MUA 登录</span>
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
@@ -117,8 +102,9 @@ export default function Account({
     setError("");
     setPending(true);
     try {
-      await api("/api/auth/link/player", { player: trimmed });
+      await api("/api/auth/link/player", { player: trimmed, secret: playerSecret.trim() });
       setPlayerName("");
+      setPlayerSecret("");
       reload();
     } catch (cause) {
       setError(commonError(cause));
@@ -170,18 +156,17 @@ export default function Account({
             </div>
           )}
 
-          {(session.configured || session.qqLinked) && (
+          {(session.configured || session.muaLinked) && (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
               <div className="space-y-0.5">
-                <div className="text-sm font-medium text-foreground">QQ</div>
-                <div className="text-xs text-muted-foreground">用于校验玩家归属与群组身份</div>
+                <div className="text-sm font-medium text-foreground">MUA</div>
               </div>
-              {session.qqNickname ? (
-                <Badge tone="positive">{session.qqNickname}</Badge>
-              ) : session.qqLinked ? (
-                <LinkAccount provider="qq" label="重新授权 QQ" primary={!session.player} />
+              {session.muaNickname ? (
+                <Badge tone="positive">{session.muaNickname}</Badge>
+              ) : session.muaLinked ? (
+                <LinkAccount provider="mua" label="重新授权 MUA" primary={!session.player} />
               ) : (
-                <LinkAccount provider="qq" label="绑定 QQ" primary={!session.player} />
+                <LinkAccount provider="mua" label="绑定 MUA" primary={!session.player} />
               )}
             </div>
           )}
@@ -192,12 +177,12 @@ export default function Account({
                 <div id="player-binding" className="text-sm font-medium text-foreground">
                   Minecraft 玩家 ID
                 </div>
-                <div className="text-xs text-muted-foreground">在大厅执行 /bind 完成双向确认</div>
+                <div className="text-xs text-muted-foreground">在大厅执行 <code>/secret</code> 获取绑定码</div>
               </div>
               {session.player ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="positive">
-                    <code title={session.player.uuid}>{session.player.name}</code>
+                    <code>{session.player.name}</code>
                   </Badge>
                   <Button
                     size="sm"
@@ -211,28 +196,14 @@ export default function Account({
                     取消绑定
                   </Button>
                 </div>
-              ) : !session.qqLinked ? (
-                <Badge tone="neutral">请先绑定 QQ</Badge>
+              ) : !session.muaLinked ? (
+                <Badge tone="neutral">请先绑定 MUA</Badge>
               ) : !session.playerBindConfigured ? (
                 <Badge tone="neutral">未配置</Badge>
               ) : null}
             </div>
 
-            {!session.player && session.playerLink && (
-              session.playerLink.status === "pending" ? (
-                <div role="status" className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <LoaderIcon className="size-3.5 text-foreground" />
-                  <span>
-                    <code className="font-medium text-foreground">{session.playerLink.name}</code> · 等待大厅{" "}
-                    <code className="rounded bg-secondary px-1 py-0.5 text-foreground">/bind</code> 确认
-                  </span>
-                </div>
-              ) : (
-                <Alert tone="neutral">{linkStatus[session.playerLink.status]}</Alert>
-              )
-            )}
-
-            {!session.player && !awaiting && session.qqNickname && session.playerBindConfigured && (
+            {!session.player && session.muaLinked && session.playerBindConfigured && (
               <form aria-labelledby="player-binding" noValidate className="grid gap-3 rounded-lg border border-border bg-surface/60 p-4" onSubmit={submitPlayer}>
                 <Field label="游戏内玩家名" hint="1–16 位字母、数字或下划线">
                   <Input
@@ -245,10 +216,22 @@ export default function Account({
                     className="font-mono"
                   />
                 </Field>
+                <Field label="Secret">
+                  <Input
+                    type="password"
+                    name="secret"
+                    value={playerSecret}
+                    onChange={(event) => setPlayerSecret(event.target.value)}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                </Field>
                 {error && <Alert tone="danger">{error}</Alert>}
                 <div>
-                  <Button type="submit" variant="solid" size="sm" disabled={pending || !playerName.trim()}>
-                    {pending ? "发送中…" : "发送绑定请求"}
+                  <Button type="submit" variant="solid" size="sm" disabled={pending || !playerName.trim() || !playerSecret.trim()}>
+                    {pending ? "绑定中…" : "绑定玩家"}
                   </Button>
                 </div>
               </form>
@@ -275,14 +258,14 @@ export default function Account({
       {unlinking && session.player && (
         <Dialog
           title="取消玩家绑定"
-          description="解除后需要重新在大厅执行 /bind 才能恢复控制台权限。"
+          description="解除后需重新用 /secret 绑定才能恢复控制台权限。"
           size="sm"
           onClose={() => {
             if (!pending) setUnlinking(false);
           }}
         >
           <p className="text-sm text-muted-foreground">
-            确认解除 <code className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{session.player.name}</code> 与当前 QQ 的绑定吗？
+            确认解除 <code className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{session.player.name}</code> 与当前 MUA 账号的绑定吗？
           </p>
           {error && <Alert tone="danger" className="mt-3">{error}</Alert>}
           <div className="mt-6 flex justify-end gap-2">
@@ -296,7 +279,7 @@ export default function Account({
                 setError("");
                 setPending(true);
                 try {
-                  await api("/api/auth/unlink/player", { uuid: session.player?.uuid });
+                  await api("/api/auth/unlink/player", { player: session.player?.name });
                   setUnlinking(false);
                   reload();
                 } catch (cause) {

@@ -17,21 +17,21 @@ pnpm dev
 
 | 用途 | 回调路径 |
 |---|---|
-| QQ 主登录 | `/api/auth/callback/qq` |
+| MUA Union 主登录 | `/api/auth/callback/mua` |
 | GitHub 登录或授权仓库操作 | `/api/auth/callback/github` |
 | Pocket ID 可选绑定（`https://id.talexck.com`） | `/api/auth/callback/pocketid` |
 
-回调路径均以 `PUBLIC_ORIGIN` 为前缀。GitHub App 需安装到目标仓库，允许 Contents、Pull requests 读写，Actions、Issues 可读。目标仓库默认 `TalexCK/shtechcraft-server`，默认分支由 GitHub API 读取。
+回调路径均以 `PUBLIC_ORIGIN` 为前缀。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 向联盟联系人 @ff98sha 登记回调 URL，取得 `MUA_CLIENT_ID` 和 `MUA_CLIENT_SECRET`。GitHub App 需安装到目标仓库，允许 Contents、Pull requests 读写，Actions、Issues 可读。目标仓库默认 `TalexCK/shtechcraft-server`，默认分支由 GitHub API 读取。
 
-QQ 登录后，在 `/account` 输入在线角色的玩家 ID（游戏内玩家名），角色本人在生产大厅点击聊天提醒或运行 `/bind`。确认窗口左侧等满 3 秒才可确认，右侧可立即取消；请求 5 分钟后过期。旧 QQ 登录记录没有昵称时，先点「重新授权 QQ」。每个 QQ 与角色 UUID 一对一，账号页可解绑；工作台仍需 GitHub 仓库权限。
+MUA 登录后，在大厅执行 `/secret`，到 `/account` 填写游戏内玩家名（区分大小写）和返回的 Secret。一位玩家只能绑定一个 MUA 账号，可在网页解绑；工作台仍需 GitHub 仓库权限。已有 GitHub 绑定的旧账号应先从 GitHub 登录，再关联 MUA。
 
 账号页预留 LuckPerms 入口，当前不读写 LuckPerms 库；后续写操作应经过 LuckPerms API，不应直接改 PostgreSQL 权限表。
 
-部署前执行 `ops/identity/setup.sql`，配置 `HOST_AGENT_URL`、`HOST_AGENT_TOKEN` 和独立的 `PLAYER_LINK_TOKEN`（用 `openssl rand -hex 32` 生成）。同一个 `PLAYER_LINK_TOKEN` 只配置在 Web 后端和生产大厅插件，配置方式见游戏仓 README。绑定不再使用 `/secret`，不影响原游戏内命令。
+部署前在独立身份库执行 `ops/identity/setup.sql`。Web 和生产大厅的 `SHTCSecret` 插件使用同一个私有 `SECRET_SALT`；已有私有值则复用，否则用 `openssl rand -hex 32` 生成，并通过 Scheduler 的环境传给大厅。不要使用插件公开的内置默认盐。绑定不使用 Host Agent。
 
 ## 部署到国内服务器
 
-1. 配置服务器网络：网站需出站访问 QQ、GitHub、启用的 Pocket ID、游戏宿主机 Host Agent 及资源上游。归档库不能替代账号授权或 GitHub。
+1. 配置服务器网络：网站需出站访问 MUA、GitHub、启用的 Pocket ID 和资源上游。如需实时状态或生产更新，再配置到 Host Agent 的连接。归档库不能替代账号授权或 GitHub。
 2. 在网站服务的 `.env` 或服务管理器密钥中设置 `PUBLIC_ORIGIN=https://<面板域名>`、`HOST=127.0.0.1`、`PORT=3000` 和登录凭据。不要给密钥加 `VITE_` 前缀。
 3. `pnpm install --frozen-lockfile && pnpm build` 后以非 root 账户运行 `pnpm start`，进程工作目录是项目根目录。用 Nginx / Caddy 终止 HTTPS 并反代 `127.0.0.1:3000`；面板只信任显式 `PUBLIC_ORIGIN`，不以客户端提供的反代头确定 OAuth 回调或 Cookie 安全属性。
 4. 如需启停、指令或生产更新，通过专网或受认证的 HTTPS 反代暴露游戏宿主机的 `host-agent`，仅在服务端配置 `HOST_AGENT_URL` 和 `HOST_AGENT_TOKEN`。不要开放 `25580`、调度器控制端口或数据库到公网。

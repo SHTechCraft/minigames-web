@@ -7,12 +7,17 @@ CREATE TABLE IF NOT EXISTS identity.accounts (
 
 CREATE TABLE IF NOT EXISTS identity.links (
   account_id uuid NOT NULL REFERENCES identity.accounts(id) ON DELETE CASCADE,
-  provider text NOT NULL CHECK (provider IN ('qq', 'github', 'pocketid')),
+  provider text NOT NULL,
   subject text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (provider, subject),
   UNIQUE (account_id, provider)
 );
+
+-- Retain legacy QQ rows for account recovery, but reject new QQ links.
+ALTER TABLE identity.links DROP CONSTRAINT IF EXISTS links_provider_check;
+ALTER TABLE identity.links ADD CONSTRAINT links_provider_check
+  CHECK (provider IN ('mua', 'github', 'pocketid')) NOT VALID;
 
 ALTER TABLE identity.links ADD COLUMN IF NOT EXISTS nickname text;
 ALTER TABLE identity.links DROP CONSTRAINT IF EXISTS links_nickname_check;
@@ -21,26 +26,21 @@ ALTER TABLE identity.links ADD CONSTRAINT links_nickname_check CHECK (
 );
 
 CREATE TABLE IF NOT EXISTS identity.players (
-  uuid uuid PRIMARY KEY,
-  account_id uuid NOT NULL UNIQUE REFERENCES identity.accounts(id) ON DELETE CASCADE,
+  account_id uuid PRIMARY KEY REFERENCES identity.accounts(id) ON DELETE CASCADE,
+  uuid uuid UNIQUE,
   name text NOT NULL CHECK (name ~ '^[A-Za-z0-9_]{1,16}$'),
   bound_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS identity.player_link_requests (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  account_id uuid NOT NULL REFERENCES identity.accounts(id) ON DELETE CASCADE,
-  uuid uuid NOT NULL,
-  name text NOT NULL CHECK (name ~ '^[A-Za-z0-9_]{1,16}$'),
-  qq_name text NOT NULL CHECK (char_length(qq_name) BETWEEN 1 AND 64),
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled', 'expired', 'conflict')),
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  expires_at timestamptz NOT NULL DEFAULT now() + interval '5 minutes'
-);
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='identity' AND table_name='players' AND column_name='uuid' AND is_nullable='NO'
+  ) THEN
+    ALTER TABLE identity.players DROP CONSTRAINT players_pkey, DROP CONSTRAINT players_account_id_key,
+      ALTER COLUMN uuid DROP NOT NULL, ADD PRIMARY KEY (account_id), ADD UNIQUE (uuid);
+  END IF;
+END $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS player_link_requests_pending_account
-  ON identity.player_link_requests(account_id) WHERE status='pending';
-CREATE UNIQUE INDEX IF NOT EXISTS player_link_requests_pending_uuid
-  ON identity.player_link_requests(uuid) WHERE status='pending';
-CREATE INDEX IF NOT EXISTS player_link_requests_account_history ON identity.player_link_requests(account_id,created_at DESC,id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS players_name_unique ON identity.players(lower(name));

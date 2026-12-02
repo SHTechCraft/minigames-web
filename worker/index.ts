@@ -7,7 +7,7 @@ import { authorize, getChange, getSnapshot, listChanges, openChange, reviewChang
 import type { Repository } from "./github.ts";
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
-import { auth, bridge, readSession } from "./session.ts";
+import { auth, readSession } from "./session.ts";
 import { playerForAccount } from "./identity.ts";
 import type { Bindings, Session } from "./session.ts";
 
@@ -18,20 +18,17 @@ const pullNumber = z.coerce.number().int().positive();
 app.use("/api/*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   c.header("X-Content-Type-Options", "nosniff");
-  const machineRoute = c.req.method === "GET" && c.req.path === "/api/bridge/player-links"
-    || c.req.method === "POST" && /^\/api\/bridge\/player-links\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c.req.path);
-  if (!machineRoute && c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.header("Origin") !== (c.env.PUBLIC_ORIGIN ?? new URL(c.req.url).origin)) {
+  if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.header("Origin") !== (c.env.PUBLIC_ORIGIN ?? new URL(c.req.url).origin)) {
     return c.json({ error: "请求来源与面板不一致" }, 403);
   }
   await next();
 });
 app.route("/api", auth);
-app.route("/api/bridge", bridge);
 app.use("/api/*", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: "请求过大" }, 413) }));
 app.use("/api/*", async (c, next) => {
   const session = await readSession(c);
   if (!session) return c.json({ error: "请先登录" }, 401);
-  if (!await playerForAccount(c.env, session.accountId)) return c.json({ error: "请先绑定 QQ 和玩家 ID" }, 403);
+  if (!await playerForAccount(c.env, session.accountId)) return c.json({ error: "请先绑定 MUA 和玩家 ID" }, 403);
   if (!session.githubToken || !session.githubLogin) return c.json({ error: "请重新授权 GitHub" }, 403);
   const target = c.env.TARGET_REPOSITORY;
   if (!target || !/^[\w.-]+\/[\w.-]+$/.test(target)) return c.json({ error: "未配置 GitHub 仓库" }, 503);

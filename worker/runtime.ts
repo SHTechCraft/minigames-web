@@ -27,13 +27,6 @@ async function request(env: Bindings, path: string, body?: unknown) {
   }, unavailable, body === undefined ? 5000 : 120_000);
 }
 
-export async function findOnlinePlayer(env: Bindings, name: string) {
-  const status = await request(env, "prod/status");
-  const players = z.array(z.object({ username: z.string(), uuid: z.guid() })).safeParse(status.players);
-  if (!players.success) throw new HTTPException(503, { message: "无法读取生产服在线玩家" });
-  return players.data.find((player) => player.username === name);
-}
-
 export const runtime = new Hono<{ Bindings: Bindings }>();
 runtime.get("/prod/status", async (c) => {
   const configured = hasReleaseViewer(c.env);
