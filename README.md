@@ -71,7 +71,9 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   minigames-web
 ```
 
-`IDENTITY_DATABASE_URL` 和可选的 `TELEMETRY_DATABASE_URL` 应指向容器外的 PostgreSQL；`PUBLIC_ORIGIN`、数据库 URL、OAuth 凭据和会话密钥仅在运行时注入，不写入镜像。`.github/workflows/build-docker.yml` 可手动构建、冒烟测试并提供 Docker archive 下载，不推送镜像或部署服务；下载后用 `docker load --input minigames-web.tar` 导入。
+`IDENTITY_DATABASE_URL` 和可选的 `TELEMETRY_DATABASE_URL` 应指向容器外的 PostgreSQL；`PUBLIC_ORIGIN`、数据库 URL、OAuth 凭据和会话密钥仅在运行时注入，不写入镜像。
+
+在 GitHub Actions 手动运行 **Build Docker image**，默认只提供通过冒烟测试的 `linux/amd64` 制品，用 `docker load --input minigames-web.tar` 导入。从仓库默认分支运行并勾选 `publish` 时，同一镜像也会推送到 GHCR，标签为 `latest` 和 `sha-<完整 commit SHA>`，不会自动部署。部署时用 `docker pull ghcr.io/talexck/minigames-web:latest`，再将上例的镜像名替换为该地址。私有镜像需先用有读取权限的账号执行 `docker login ghcr.io`。
 
 ## 检查
 
