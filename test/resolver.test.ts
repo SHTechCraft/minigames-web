@@ -27,6 +27,7 @@ describe("resource search", () => {
         { project_id: "exact", slug: "exact", title: "Exact", categories: [loader], versions: ["26.2"] },
         { project_id: "wrong-version", slug: "old", title: "Old", categories: [loader], versions: ["1.21.4"] },
         { project_id: "wrong-loader", slug: "other", title: "Other", categories: ["neoforge"], versions: ["26.2"] },
+        { project_id: "client-only", slug: "client-only", title: "Client only", categories: [loader], versions: ["26.2"], server_side: "unsupported" },
       ] });
     });
     globalThis.fetch = fetch as typeof globalThis.fetch;
@@ -70,6 +71,7 @@ describe("resource resolution", () => {
   it("resolves a locked Modrinth file and required dependencies", async () => {
     globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
+      if (url.endsWith("/project/proj")) return reply({ id: "proj", slug: "test-plugin", title: "Plugin", server_side: "required", loaders: ["paper"] });
       if (url.includes("/project/proj/version")) return reply([{ id: "v1", version_number: "2.0", files: [{ url: "https://cdn.modrinth.com/data/proj/versions/v1/plugin.jar", filename: "plugin.jar", primary: true, hashes: { sha256: "a".repeat(64) } }], dependencies: [{ dependency_type: "required", project_id: "dep" }, { dependency_type: "optional", project_id: "ignored" }] }]);
       if (url.includes("/projects?")) return reply([{ id: "dep", slug: "library", title: "Library", description: "Required", project_type: "plugin" }]);
       throw new Error(`unexpected ${url}`);
@@ -82,15 +84,29 @@ describe("resource resolution", () => {
     expect(result.dependencies[0]?.id).toBe("dep");
   });
 
-  it("locks a Fabric mod to exact upstream identifiers instead of a mirrored URL", async () => {
-    globalThis.fetch = vi.fn(async () => reply([{ id: "v1", version_number: "2.0",
-      files: [{ filename: "api.jar", url: "https://cdn.modrinth.com/data/proj/versions/v1/api.jar", primary: true, size: 42, hashes: { sha256: "a".repeat(64) } }] }])) as typeof globalThis.fetch;
-    const result = await resolveResource({
-      candidate: { provider: "modrinth", id: "proj", title: "API", url: "https://modrinth.com/mod/proj" },
-      loader: "fabric", gameVersion: "26.2", mode: "locked",
-    }, {});
-    expect(result.resource).toMatchObject({ target: "api.jar", sha256: "a".repeat(64), size: 42,
-      source: { type: "modrinth", project: "proj", version: "v1", filename: "api.jar" } });
+  it("uses the Lithium slug and upstream SHA-512 without downloading the JAR", async () => {
+    const upstream = vi.fn(async (input) => {
+      const url = new URL(String(input));
+      expect(url.hostname).toBe("api.modrinth.com");
+      if (url.pathname.endsWith("/project/lithium")) return reply({ id: "gvQqBUqZ", slug: "lithium", title: "Lithium", server_side: "optional", loaders: ["fabric"] });
+      return reply([{ id: "Def12345", version_number: "0.25.3", files: [{ filename: "lithium.jar",
+        url: "https://cdn.modrinth.com/data/gvQqBUqZ/versions/Def12345/lithium.jar", primary: true, size: 42, hashes: { sha512: "a".repeat(128) } }] }]);
+    });
+    globalThis.fetch = upstream as typeof globalThis.fetch;
+    const result = await resolveResource({ url: "https://modrinth.com/mod/lithium", loader: "fabric", gameVersion: "26.2", mode: "locked" }, {});
+    expect(result).toMatchObject({ id: "lithium", resource: { target: "lithium.jar", sha512: "a".repeat(128), size: 42,
+      source: { type: "modrinth", project: "gvQqBUqZ", version: "Def12345", filename: "lithium.jar" } } });
+    expect(result.resource?.sha256).toBeUndefined();
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes unsupported loaders from missing game versions", async () => {
+    globalThis.fetch = vi.fn(async (input) => String(input).endsWith("/project/sample")
+      ? reply({ id: "sample", title: "Sample", server_side: "required", loaders: ["fabric"] })
+      : reply([])) as typeof globalThis.fetch;
+    const input = { url: "https://modrinth.com/mod/sample", gameVersion: "1.21.4", mode: "locked" } as const;
+    await expect(resolveResource({ ...input, loader: "paper" }, {})).rejects.toMatchObject({ status: 422, message: "Sample 不支持 Paper" });
+    await expect(resolveResource({ ...input, loader: "fabric" }, {})).rejects.toMatchObject({ status: 422, message: "Sample 没有兼容 Fabric（Minecraft 1.21.4） 的版本" });
   });
 
   it("reports CurseForge files whose authors block downloads", async () => {
@@ -134,9 +150,12 @@ describe("resource resolution", () => {
     globalThis.fetch = vi.fn(async () => new Response(jar));
     try {
       const path = join(folder, "valid.jar");
-      await expect(downloadLockedJar(url, path, digest, jar.length)).resolves.toBe(jar.length);
+      await expect(downloadLockedJar(url, path, { sha256: digest, size: jar.length })).resolves.toEqual({ sha256: digest, size: jar.length });
       expect(await readFile(path)).toEqual(Buffer.from(jar));
-      await expect(downloadLockedJar(url, join(folder, "changed.jar"), "0".repeat(64), jar.length)).rejects.toThrow("digest");
+      await expect(downloadLockedJar(url, join(folder, "changed.jar"), { sha256: "0".repeat(64), size: jar.length })).rejects.toThrow("digest");
+      const sha512 = createHash("sha512").update(jar).digest("hex");
+      await expect(downloadLockedJar(url, undefined, { sha512, size: jar.length })).resolves.toEqual({ sha256: digest, size: jar.length });
+      await expect(downloadLockedJar(url, undefined, { sha512: "0".repeat(128), size: jar.length })).rejects.toThrow("digest");
     } finally {
       await rm(folder, { recursive: true, force: true });
     }

@@ -23,6 +23,8 @@ pnpm dev
 
 回调路径均以 `PUBLIC_ORIGIN` 为前缀。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 登记回调 URL，取得 `MUA_CLIENT_ID` 和 `MUA_CLIENT_SECRET`。已开启的 GitHub 登录只需 OAuth 客户端凭据，不需要安装到配置仓库或授权仓库权限。
 
+网页登录会话有效期为 7 天。只要会话还有效，访问需登录的接口会自动续期；会话过期后需重新登录。OAuth 跳转仍须在 10 分钟内完成。
+
 MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小写的玩家名和 Secret。一位玩家只能绑定一个 MUA 账号，可在网页解绑。已有 GitHub 或 Pocket ID 账号应在账号页关联 MUA，不要另建账号。绑定玩家不是取得 Web 配置权限的前置条件。
 
 把有权管理账号的 Pocket ID 用户 `sub`（OIDC subject，不是用户名或邮箱）写入服务端 `PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS`，多个值用逗号分隔。管理员可直接用 Pocket ID 登录，也可在现有账号内绑定同一个 Pocket ID 身份。允许列表为空时，无人可管理权限。

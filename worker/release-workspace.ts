@@ -151,16 +151,21 @@ async function normalizeManifests(env: Env, files: Record<string, string>, objec
           const url = `https://modrinth.com/mod/${encodeURIComponent(source.project)}`;
           const { resource } = await resolveResource({ url, loader: "fabric", gameVersion: source.game_version, mode: "locked" }, env);
           const pinned = resource?.origin;
-          if (pinned?.type !== "modrinth" || !resource?.sha256) throw new HTTPException(400, { message: "无法锁定 Modrinth 模组版本" });
+          if (pinned?.type !== "modrinth" || !(resource?.sha256 || resource?.sha512)) throw new HTTPException(400, { message: "无法锁定 Modrinth 模组版本" });
           Object.assign(file, { origin: source, sha256: resource.sha256, sha512: resource.sha512, size: resource.size });
           source = pinned;
           changed = true;
         }
         const pinned = directModrinth(source);
         if (pinned) {
-          if (!file.sha256 || !/^[A-Za-z0-9]{8}$/.test(pinned.project) || !/^[A-Za-z0-9]{8}$/.test(pinned.version)
+          if (!/^[A-Za-z0-9]{8}$/.test(pinned.project) || !/^[A-Za-z0-9]{8}$/.test(pinned.version)
               || pinned.filename.length > 255 || !/\.jar$/i.test(pinned.filename) || /[/\\\p{Cc}]/u.test(pinned.filename)) {
             throw new HTTPException(400, { message: "Modrinth 模组必须锁定项目、版本、文件与 SHA-256" });
+          }
+          if (!file.sha256) {
+            const url = `https://cdn.modrinth.com/data/${pinned.project}/versions/${pinned.version}/${encodeURIComponent(pinned.filename)}`;
+            Object.assign(file, await downloadLockedJar(url, undefined, file));
+            changed = true;
           }
           if (file.source !== pinned) { file.source = pinned; changed = true; }
           const previous = Object.hasOwn(oldMods, key) && oldMods[key].files.find(({ target }) => target === file.target);
@@ -175,16 +180,22 @@ async function normalizeManifests(env: Env, files: Record<string, string>, objec
           source = { type: "url", url: resolved.resource.source.url }; sha256 = resolved.resource.sha256; size = resolved.resource.size;
         }
       }
-      if (!sha256) throw new HTTPException(400, { message: `${path}: 请先锁定资源或上传到私有 CAS` });
+      if (!sha256 && !(source.type === "url" && file.origin?.type === "modrinth" && file.sha512 && directModrinth(source))) {
+        throw new HTTPException(400, { message: `${path}: 请先锁定资源或上传到私有 CAS` });
+      }
       let objectKey: string;
-      if (source.type === "oss" && size !== undefined) objectKey = source.key;
+      if (source.type === "oss" && size !== undefined && sha256) objectKey = source.key;
       else if (source.type === "url" && kind !== "worlds" && file.target.endsWith(".jar")) {
-        objectKey = `cas/sha256/${sha256.slice(0, 2)}/${sha256}.jar`;
         const directory = await mkdtemp(join(tmpdir(), "minigames-jar-"));
-        try { const jar = join(directory, "resource.jar"); size = await downloadLockedJar(source.url, jar, sha256, size); await putCasJar(env, objectKey, jar, size); }
+        try {
+          const jar = join(directory, "resource.jar");
+          ({ sha256, size } = await downloadLockedJar(source.url, jar, { sha256, sha512: file.sha512, size }));
+          objectKey = `cas/sha256/${sha256.slice(0, 2)}/${sha256}.jar`;
+          await putCasJar(env, objectKey, jar, size);
+        }
         finally { await rm(directory, { recursive: true, force: true }); }
       } else throw new HTTPException(400, { message: `${path}: 请将资源上传到私有 CAS` });
-      if (size === undefined) throw new HTTPException(400, { message: `${path}: 缺少资源大小` });
+      if (size === undefined || !sha256) throw new HTTPException(400, { message: `${path}: 缺少资源大小或校验值` });
       const objectPath = `depend/${sha256}/${objectKey.split("/").at(-1)}`;
       objects[objectPath] = { sha256, size, object_key: objectKey };
       referenced.add(objectPath);

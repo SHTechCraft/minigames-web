@@ -121,7 +121,16 @@ export default function ServerEditor({ id, definition, draft, actions, readOnly 
       const version = definition.core.minecraft_version;
       const key = `${item.id}/${version}`;
       const bundle = manifest.artifacts[key];
-      if (bundle && (bundle.files.length !== 1 || bundle.files[0]?.sha256 !== item.resource.sha256 || !item.resource.sha256)) {
+      const existingFile = bundle?.files.length === 1 ? bundle.files[0] : undefined;
+      const previous = existingFile?.origin ?? existingFile?.source;
+      const incoming = item.resource.origin ?? item.resource.source;
+      const sameFile = existingFile && ((item.resource.sha256 && existingFile.sha256 === item.resource.sha256)
+        || (item.resource.sha512 && existingFile.sha512 === item.resource.sha512)
+        || (previous?.type === "modrinth" && incoming.type === "modrinth"
+          && previous.project === incoming.project && previous.version === incoming.version && previous.filename === incoming.filename
+          && !(item.resource.sha256 && existingFile.sha256 && item.resource.sha256 !== existingFile.sha256)
+          && !(item.resource.sha512 && existingFile.sha512 && item.resource.sha512 !== existingFile.sha512)));
+      if (bundle && !sameFile) {
         throw new Error(`资源 ${key} 已存在，未覆盖`);
       }
       manifest.artifacts[key] ??= { files: [item.resource] };

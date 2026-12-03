@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { sha256, sha512 } from "@noble/hashes/sha2.js";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { defaultMinecraftVersion, type ResourceFile as ManifestResource } from "../shared/schema.ts";
 
@@ -148,7 +149,8 @@ async function hashJar(url: string): Promise<{ sha256: string; size: number }> {
   }
   return { sha256: Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, "0")).join(""), size };
 }
-export async function downloadLockedJar(url: string, path: string, digest: string, expectedSize?: number) {
+export async function downloadLockedJar(url: string, path: string | undefined, expected: { sha256?: string; sha512?: string | null; size?: number }) {
+  if (!expected.sha256 && !expected.sha512) throw new Error("JAR digest is required");
   const response = await request(url, jarHosts, {}, 0, AbortSignal.timeout(JAR_TIMEOUT_MS));
   const declared = Number(response.headers.get("content-length") ?? 0);
   if (declared > JAR_BYTES || !response.body) {
@@ -156,8 +158,9 @@ export async function downloadLockedJar(url: string, path: string, digest: strin
     throw new Error("JAR exceeds the download limit or has no body");
   }
   const hasher = sha256.create();
+  const hasher512 = expected.sha512 ? sha512.create() : undefined;
   let size = 0;
-  await pipeline(response.body, async function* (chunks: AsyncIterable<Uint8Array>) {
+  async function* verified(chunks: AsyncIterable<Uint8Array>) {
     let signature = new Uint8Array();
     for await (const chunk of chunks) {
       if (signature.length < 4) {
@@ -165,13 +168,19 @@ export async function downloadLockedJar(url: string, path: string, digest: strin
         if (signature.length === 4 && (signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 3 || signature[3] !== 4)) throw new Error("Not a JAR archive");
       }
       size += chunk.length;
-      if (size > JAR_BYTES || (expectedSize !== undefined && size > expectedSize)) throw new Error("JAR exceeds expected size");
+      if (size > JAR_BYTES || (expected.size !== undefined && size > expected.size)) throw new Error("JAR exceeds expected size");
       hasher.update(chunk);
+      hasher512?.update(chunk);
       yield chunk;
     }
-    if (signature.length !== 4 || (expectedSize !== undefined && size !== expectedSize) || Buffer.from(hasher.digest()).toString("hex") !== digest) throw new Error("JAR digest or size mismatch");
-  }, createWriteStream(path, { flags: "wx", mode: 0o600 }));
-  return size;
+    if (signature.length !== 4 || (expected.size !== undefined && size !== expected.size)) throw new Error("JAR size mismatch");
+  }
+  if (path) await pipeline(response.body, verified, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+  else for await (const _ of verified(response.body)) { /* Hash without writing to disk. */ }
+  const digest = Buffer.from(hasher.digest()).toString("hex");
+  if ((expected.sha256 && digest !== expected.sha256)
+      || (hasher512 && Buffer.from(hasher512.digest()).toString("hex") !== expected.sha512)) throw new Error("JAR digest mismatch");
+  return { sha256: digest, size };
 }
 
 
@@ -187,16 +196,16 @@ export async function searchResources(query: SearchInput, env: ResolverEnv): Pro
   const input = searchSchema.parse(query);
   const items: Candidate[] = [];
   const unavailable: string[] = [];
-  const loaderFacets = input.loader === "paper" ? ["categories:paper", "categories:spigot", "categories:bukkit"] : [`categories:${input.loader}`];
+  const loaderFacets = modrinthLoaders(input.loader).map((loader) => `categories:${loader}`);
   // A Velocity build number is not a Minecraft version in Modrinth.
   const exact = input.loader !== "velocity" && !input.adjacent;
   const facets = [loaderFacets, [input.loader === "fabric" ? "project_type:mod" : "project_type:plugin"]];
   if (exact) facets.push([`versions:${input.gameVersion}`]);
   const jobs: Array<[string, () => Promise<Candidate[]>]> = [
     ["modrinth", async () => {
-      const data = await json<{ hits: Array<{ project_id: string; slug: string; title: string; description?: string; categories?: string[]; versions?: string[] }> }>(`https://api.modrinth.com/v2/search?query=${encodeURIComponent(input.q)}&limit=20&facets=${encodeURIComponent(JSON.stringify(facets))}`);
+      const data = await json<{ hits: Array<{ project_id: string; slug: string; title: string; description?: string; categories?: string[]; versions?: string[]; server_side?: string }> }>(`https://api.modrinth.com/v2/search?query=${encodeURIComponent(input.q)}&limit=20&facets=${encodeURIComponent(JSON.stringify(facets))}`);
       return data.hits
-        .filter((hit) => hit.categories?.some((category) => loaderFacets.includes(`categories:${category}`)) && (!exact || hit.versions?.includes(input.gameVersion)))
+        .filter((hit) => hit.server_side !== "unsupported" && hit.categories?.some((category) => loaderFacets.includes(`categories:${category}`)) && (!exact || hit.versions?.includes(input.gameVersion)))
         .map((hit) => ({ provider: "modrinth", id: hit.project_id, title: hit.title, url: `https://modrinth.com/${input.loader === "fabric" ? "mod" : "plugin"}/${hit.slug}`, description: hit.description }));
     }],
     ["hangar", async () => {
@@ -223,8 +232,9 @@ export async function searchResources(query: SearchInput, env: ResolverEnv): Pro
 }
 
 type ModrinthVersion = { id: string; version_number: string; files: Array<{ url: string; filename: string; size?: number; primary?: boolean; hashes: { sha256?: string; sha512?: string } }>; dependencies?: Array<{ dependency_type: string; project_id?: string }> };
+const modrinthLoaders = (loader: string) => loader === "paper" ? ["paper", "spigot", "bukkit"] : [loader];
 async function modrinthVersions(id: string, loader: string, version: string): Promise<ModrinthVersion[]> {
-  const loaders = loader === "paper" ? ["paper", "spigot", "bukkit"] : [loader];
+  const loaders = modrinthLoaders(loader);
   const gameVersions = loader === "velocity" ? "" : `&game_versions=${encodeURIComponent(JSON.stringify([version]))}`;
   return json(`https://api.modrinth.com/v2/project/${encodeURIComponent(id)}/version?loaders=${encodeURIComponent(JSON.stringify(loaders))}${gameVersions}`);
 }
@@ -239,11 +249,20 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
   const input = resolveSchema.parse(raw);
   if (input.url) {
     const pasted = await candidateFromUrl(input.url, input.loader, env);
-    if (pasted) return { ...await resolveResource({ ...input, url: undefined, candidate: pasted }, env), id: pasted.id };
+    if (pasted) return { id: pasted.id, ...await resolveResource({ ...input, url: undefined, candidate: pasted }, env) };
     return resolveDirect({ ...input, url: input.url });
   }
   const candidate = input.candidate!;
   if (candidate.provider === "modrinth") {
+    const project = await json<{ id: string; slug: string; title: string; server_side: string; loaders: string[] }>(`https://api.modrinth.com/v2/project/${encodeURIComponent(candidate.id)}`);
+    const platform = input.loader === "paper" ? "Paper" : input.loader === "fabric" ? "Fabric" : "Velocity";
+    const target = input.loader === "velocity" ? `Velocity ${input.gameVersion}` : `${platform}（Minecraft ${input.gameVersion}）`;
+    if (project.server_side === "unsupported") {
+      throw new HTTPException(422, { message: `${project.title} 不支持服务端，不能安装到 ${target}` });
+    }
+    if (!modrinthLoaders(input.loader).some((loader) => project.loaders.includes(loader))) {
+      throw new HTTPException(422, { message: `${project.title} 不支持 ${platform}` });
+    }
     let versions = await modrinthVersions(candidate.id, input.loader, input.gameVersion);
     if (!versions.length && input.adjacent && input.mode === "locked" && input.loader !== "velocity") {
       const requested = numericVersion(input.gameVersion);
@@ -251,21 +270,22 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
       const adjacent = gameVersions.filter((entry) => entry.version_type === "release" && numericVersion(entry.version)[0] === requested[0] && entry.version !== input.gameVersion)
         .sort((a, b) => versionDistance(numericVersion(a.version), requested) - versionDistance(numericVersion(b.version), requested)).slice(0, 4);
       for (const entry of adjacent) {
-        versions = await modrinthVersions(candidate.id, input.loader, entry.version);
+        versions = await modrinthVersions(project.id, input.loader, entry.version);
         if (versions.length) break;
       }
     }
     const version = versions[0];
-    if (!version) throw new Error("no compatible Modrinth version");
+    if (!version) throw new HTTPException(422, { message: `${project.title} 没有兼容 ${target} 的版本` });
     const file = version.files.find((entry) => entry.primary && entry.filename.endsWith(".jar")) ?? version.files.find((entry) => entry.filename.endsWith(".jar"));
-    if (!file) throw new Error("Modrinth version has no runtime JAR");
+    if (!file) throw new HTTPException(422, { message: `${project.title} 的匹配版本没有可用的 JAR` });
     const dependencies = await dependencyCandidates(version);
-    if (input.mode === "latest") return { resource: { target: file.filename, source: { type: "modrinth_latest", project: candidate.id, game_version: input.gameVersion, loader: input.loader } }, dependencies, version: version.version_number };
-    const digest = file.hashes.sha256 ?? (await hashJar(file.url)).sha256;
-    const origin = { type: "modrinth" as const, project: candidate.id, version: version.id, filename: file.filename };
-    return { resource: { ...lockedResource(file.url, file.filename, digest),
+    if (input.mode === "latest") return { id: project.slug, resource: { target: file.filename, source: { type: "modrinth_latest", project: project.id, game_version: input.gameVersion, loader: input.loader } }, dependencies, version: version.version_number };
+    const { sha256: digest, sha512: upstreamDigest } = file.hashes;
+    if (!digest && !upstreamDigest) throw new Error("Modrinth file has no trusted digest");
+    const origin = { type: "modrinth" as const, project: project.id, version: version.id, filename: file.filename };
+    return { id: project.slug, resource: { target: file.filename, sha256: digest,
       source: input.loader === "fabric" ? origin : { type: "url", url: file.url },
-      sha512: file.hashes.sha512, size: file.size, origin }, dependencies, version: version.version_number };
+      sha512: upstreamDigest, size: file.size, origin }, dependencies, version: version.version_number };
   }
   if (candidate.provider === "curseforge") {
     if (!env.CURSEFORGE_API_KEY) throw new Error("CurseForge is not configured");
@@ -319,8 +339,8 @@ async function candidateFromUrl(raw: string, loader: ResolveInput["loader"], env
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("URL host is not allowed");
   const parts = url.pathname.split("/").filter(Boolean);
   if (url.hostname === "modrinth.com" && parts.length >= 2) {
-    const project = await json<{ id: string; slug: string; title: string; description?: string; project_type: string }>(`https://api.modrinth.com/v2/project/${encodeURIComponent(parts[1]!)}`);
-    return { provider: "modrinth", id: project.id, title: project.title, url: `https://modrinth.com/${project.project_type}/${project.slug}`, description: project.description };
+    const id = decodeURIComponent(parts[1]);
+    return { provider: "modrinth", id, title: id, url: raw };
   }
   if ((url.hostname === "www.curseforge.com" || url.hostname === "curseforge.com") && parts[0] === "minecraft" && parts.length >= 3) {
     if (!env.CURSEFORGE_API_KEY) throw new Error("CurseForge is not configured");

@@ -71,7 +71,10 @@ const sourceSchema = z.discriminatedUnion("type", [
 const resourceOriginSchema = z.union([sourceSchema, z.strictObject({ type: z.literal("hangar"), project: z.string().min(1), version: z.string().min(1).max(300) })]);
 const latestSources = ["spigot_latest", "curseforge_latest", "modrinth_latest", "paper", "fabric"];
 export const resourceFileSchema = z.object({ target: safePath, sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), sha512: nullableOptional(z.string().regex(/^[0-9a-f]{128}$/)), size: uint.optional(), source: sourceSchema, origin: resourceOriginSchema.optional() }).strict().superRefine((file, context) => {
-  if (!latestSources.includes(file.source.type) && file.source.type !== "file" && !file.sha256) context.addIssue({ code: "custom", message: "fixed resource requires SHA-256" });
+  const upstreamModrinth = file.source.type === "modrinth" || (file.source.type === "url" && file.origin?.type === "modrinth" && file.source.url.startsWith("https://cdn.modrinth.com/"));
+  if (!latestSources.includes(file.source.type) && file.source.type !== "file" && !file.sha256 && !(upstreamModrinth && file.sha512)) {
+    context.addIssue({ code: "custom", message: "fixed resource requires SHA-256 or an upstream Modrinth SHA-512" });
+  }
   if (file.source.type === "oss" && file.sha256) {
     const key = file.source.key, digest = file.sha256;
     if (!["jar", "tar.zst", "tar.gz"].some((extension) => key === `cas/sha256/${digest.slice(0, 2)}/${digest}.${extension}`)) context.addIssue({ code: "custom", message: "OSS key does not match its SHA-256" });

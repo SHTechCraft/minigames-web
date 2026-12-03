@@ -47,8 +47,9 @@ type Env = { Bindings: Bindings };
 const encoder = new TextEncoder();
 const sessionCookie = "shtc_session";
 const flowCookie = "shtc_oauth";
+const sessionMaxAge = 7 * 24 * 60 * 60;
 
-function cookieOptions(c: Context<Env>) {
+function cookieOptions<E extends Env>(c: Context<E>) {
   return { httpOnly: true, sameSite: "Lax" as const, secure: new URL(c.env.PUBLIC_ORIGIN ?? c.req.url).protocol === "https:", path: "/" };
 }
 
@@ -66,7 +67,7 @@ async function encryptionKey(env: Bindings) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(env.SESSION_SECRET)));
 }
 
-async function writeCookie(c: Context<Env>, name: string, payload: Record<string, string>, maxAge: number) {
+async function writeCookie<E extends Env>(c: Context<E>, name: string, payload: Record<string, string>, maxAge: number) {
   const value = await new EncryptJWT(payload).setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setAudience(name).setExpirationTime(Math.floor(Date.now() / 1000) + maxAge).encrypt(await encryptionKey(c.env));
   setCookie(c, name, value, { ...cookieOptions(c), maxAge });
@@ -82,8 +83,10 @@ async function readCookie<E extends Env>(c: Context<E>, name: string) {
   } catch { return undefined; }
 }
 
-export async function readSession<E extends Env>(c: Context<E>) {
-  return sessionSchema.safeParse(await readCookie(c, sessionCookie)).data;
+export async function readSession<E extends Env>(c: Context<E>, renew = true) {
+  const session = sessionSchema.safeParse(await readCookie(c, sessionCookie)).data;
+  if (session && renew) await writeCookie(c, sessionCookie, session, sessionMaxAge);
+  return session;
 }
 
 function callbackUri(c: Context<Env>, name: Provider) {
@@ -178,19 +181,19 @@ auth.get("/auth/callback/:provider", async (c) => {
   deleteCookie(c, flowCookie, cookieOptions(c));
   const code = c.req.query("code");
   if (!flow || flow.provider !== name || flow.state !== c.req.query("state") || !code) return c.redirect("/?auth=expired");
-  const current = await readSession(c);
+  const current = await readSession(c, false);
   if (flow.mode === "link" && (!current || current.accountId !== flow.accountId)) return c.redirect("/?auth=expired");
   try {
     const identity = await exchangeCode(c.env, name, code, flow.verifier, callbackUri(c, name), flow.nonce);
     if (flow.mode === "link") {
       await linkIdentity(c.env, flow.accountId!, identity);
-      await writeCookie(c, sessionCookie, current!, 3600);
+      await writeCookie(c, sessionCookie, current!, sessionMaxAge);
       return c.redirect("/account?auth=linked", 303);
     }
     const accountId = await accountForIdentity(c.env, identity);
     await writeCookie(c, sessionCookie, {
       accountId, login: identity.login ?? identity.nickname ?? (name === "pocketid" ? "Pocket ID 用户" : "MUA 用户"),
-    }, 3600);
+    }, sessionMaxAge);
     return c.redirect("/");
   } catch {
     return c.redirect(flow.mode === "link" ? "/account?auth=denied" : "/?auth=denied");

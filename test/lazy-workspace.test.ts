@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), getCasText: vi.fn(), putCasText: vi.fn(), requireCasObject: vi.fn() }));
 vi.mock("../worker/release-db.ts", () => ({ releaseClient: () => ({ connect: async () => {}, end: async () => {}, query: mocks.query }) }));
@@ -91,7 +92,7 @@ describe("lazy release workspace", () => {
     expect(remaining["files/Lobby/render.yml"]).toEqual(oldTemplate);
   });
 
-  it("publishes pinned public mods without OSS and keeps unrelated private objects", async () => {
+  it.each([false, true])("publishes pinned public mods without OSS (SHA-512 preview: %s)", async (deferred) => {
     const pinned = { type: "modrinth", project: "Abc12345", version: "Def12345", filename: "api.jar" };
     const retired = "depend/snapshot/mods/api/26.2/api.jar", shared = "depend/shared.jar";
     const file = (target: string, path: string) => ({ target, source: { type: "file", path }, sha256: "a".repeat(64) });
@@ -111,12 +112,27 @@ describe("lazy release workspace", () => {
     };
     const objects = { [retired]: object("api.jar"), [shared]: object("shared.jar") };
     mocks.query.mockImplementation(async (sql: string) => sql.includes("submit_workspace") ? { rows: [{}] } : { rows: [{ ...revision, configs, objects }] });
-    const direct = { target: "api.jar", source: { type: "url", url: "https://cdn.modrinth.com/data/Abc12345/versions/Def12345/api.jar" }, sha256: "a".repeat(64) };
-    await submitWorkspaceChange(env, { revision: revision.id, title: "direct", changes: {
-      "mods.json": JSON.stringify(manifest({ ...configs["mods.json"].artifacts, "api/26.2": { files: [direct] } })),
-    } }, "MUA:1");
-    const submitted = mocks.query.mock.calls.find(([sql]) => String(sql).includes("submit_workspace"))?.[1];
-    expect(submitted?.[1]["mods.json"].artifacts["api/26.2"].files).toEqual([{ ...direct, source: pinned }]);
+    const url = "https://cdn.modrinth.com/data/Abc12345/versions/Def12345/api.jar";
+    const jar = Uint8Array.of(80, 75, 3, 4, 17);
+    const sha512 = createHash("sha512").update(jar).digest("hex");
+    const sha256 = deferred ? createHash("sha256").update(jar).digest("hex") : "a".repeat(64);
+    const direct = deferred ? { target: "api.jar", source: pinned, sha512, size: jar.length }
+      : { target: "api.jar", source: { type: "url", url }, sha256 };
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      expect(String(input)).toBe(url);
+      return new Response(jar);
+    });
+    let submitted;
+    try {
+      await submitWorkspaceChange(env, { revision: revision.id, title: "direct", changes: {
+        "mods.json": JSON.stringify(manifest({ ...configs["mods.json"].artifacts, "api/26.2": { files: [direct] } })),
+      } }, "MUA:1");
+      expect(upstream).toHaveBeenCalledTimes(deferred ? 1 : 0);
+      submitted = mocks.query.mock.calls.find(([sql]) => String(sql).includes("submit_workspace"))?.[1];
+    } finally {
+      upstream.mockRestore();
+    }
+    expect(submitted?.[1]["mods.json"].artifacts["api/26.2"].files).toEqual([{ ...direct, source: pinned, sha256 }]);
     expect(submitted?.[2]).toEqual({ [shared]: objects[shared] });
     expect(mocks.requireCasObject).not.toHaveBeenCalled();
   });

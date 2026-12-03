@@ -115,7 +115,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
       );
       const missing = resolved.find(({ result }) => !result.resource);
       if (missing) throw new Error(`${missing.candidate.title} 无法自动解析`);
-      onAdd([{ id: selected.id, resource: resolution.resource }, ...resolved.map(({ candidate, result }) => ({ id: candidate.id, resource: result.resource! }))]);
+      onAdd([{ id: resolution.id ?? selected.id, resource: resolution.resource }, ...resolved.map(({ candidate, result }) => ({ id: result.id ?? candidate.id, resource: result.resource! }))]);
       onClose();
     } catch (cause) {
       setError(commonError(cause));
@@ -236,7 +236,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
               <span className="text-sm font-medium text-foreground">
                 {resolution.resource ? (resolution.version ? resolution.version : "已找到兼容文件") : resolution.requiresUpload || "没有兼容文件"}
               </span>
-              {selected && <Badge tone="neutral" className="font-mono">{selected.id}</Badge>}
+              {selected && <Badge tone="neutral" className="font-mono">{resolution.id ?? selected.id}</Badge>}
             </div>
 
             {resolution.dependencies.length > 0 && (
