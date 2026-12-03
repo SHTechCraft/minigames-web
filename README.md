@@ -76,10 +76,10 @@ PostgreSQL 保存不可变候选、审批记录和已批准目标。Scheduler �
 公开 Modrinth 模组保存固定的上游项目、版本、文件和 SHA-256，Scheduler 直接下载校验，不上传 OSS。私有 JAR、地图和配置文件仍走 OSS。历史镜像只在确认对应上游文件的 SHA-256 相同后迁移；过去的版本不改动。
 
 1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。为 Web 的读取、提交、审批角色设置独立凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
-2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。设置至少 32 字符的 `SCHEDULER_API_KEY`、游戏宿主机上可用的 `SCHEDULER_POSTGRES_URL`（例如现有 SSH 隧道回环端口，数据库名 `postgres`，`sslmode=disable`）以及 `OSS_CAS_*`。新版不需要独立签名进程或给 Scheduler 配置发布库连接；`start:release-signer` 仅供仍直连 PostgreSQL 的旧宿主机。
+2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。设置至少 32 字符的 `SCHEDULER_API_KEY`、游戏宿主机回环地址的 `SCHEDULER_POSTGRES_URL`（例如 `postgresql://游戏账号:密码@127.0.0.1:15432/postgres?sslmode=disable`）以及 `OSS_CAS_*`。需要 Scheduler 自行启动 SSH 隧道时，同时填 `SCHEDULER_POSTGRES_SSH_URL`（如 `ssh://minigames-tunnel@db.example.org:2222`）、`SCHEDULER_POSTGRES_SSH_HOST_KEY`（已核对的 `ssh-ed25519 公钥`，不带主机名或注释）、`SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`（专用免口令 OpenSSH 私钥，`base64 < 私钥文件 | tr -d '\n'`）。远端 SSH 账号只准将流量转发到 `127.0.0.1:10864`。这些凭据由 Web 的机器接口下发，不进入网页配置快照。
 3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
 4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。Web 默认末位加一，也可选中位或首位加一，较低位归零。提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
-5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY_FILE`（`0600`，内容和 `SCHEDULER_API_KEY` 相同）。首次 `minigames-start` 拉取已批准版本，无需游戏仓脚本。游戏内 `/network update` 与已连接 Host Agent 的更新入口仍只应用已批准版本，等待空服后切换。
+5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY`（也可用 `SCHEDULER_WEB_KEY_FILE`，权限 `0600`），密钥内容与 `SCHEDULER_API_KEY` 相同。使用支持内置隧道的 Scheduler 包和上面的 SSH 配置时，`minigames-start` 会用游戏账号开隧道、拉取已批准版本，无需 root 或游戏仓脚本。游戏内 `/network update` 与已连接 Host Agent 的更新入口仍只应用已批准版本，等待空服后切换。
 
 资源库分别保存上游来源和发布用的 OSS 快照地址。旧快照未记录来源时，使用迁移前的原始清单生成只修改来源的草稿；不会重新上传或替换任何 JAR：
 

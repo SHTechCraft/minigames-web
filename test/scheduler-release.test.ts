@@ -95,6 +95,43 @@ describe("scheduler release machine API", () => {
     expect(mocks.query).not.toHaveBeenCalled();
   });
 
+  it("delivers the managed SSH private key only to the authenticated machine", async () => {
+    const privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nZm9yd2FyZGluZy1rZXk=\n-----END OPENSSH PRIVATE KEY-----\n";
+    const hostKey = "ssh-ed25519 Zml4dHVyZS1ob3N0LWtleQ==";
+    const tunnelEnv = {
+      ...env, SCHEDULER_POSTGRES_URL: "postgresql://scheduler:secret@127.0.0.1:15432/postgres?sslmode=disable",
+      SCHEDULER_POSTGRES_SSH_URL: "ssh://minigames-tunnel@database.example:2222",
+      SCHEDULER_POSTGRES_SSH_HOST_KEY: hostKey,
+      SCHEDULER_POSTGRES_SSH_PRIVATE_KEY: Buffer.from(privateKey).toString("base64"),
+    };
+    const url = "https://panel.test/api/scheduler/v1";
+    const denied = await app.request(url, {}, tunnelEnv);
+    expect(denied.status).toBe(401);
+    expect(await denied.text()).not.toContain("PRIVATE KEY");
+    expect(mocks.query).not.toHaveBeenCalled();
+
+    const auth = { headers: { Authorization: `Bearer ${env.SCHEDULER_API_KEY}` } };
+    const accepted = await app.request(url, auth, tunnelEnv);
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get("cache-control")).toBe("no-store");
+    expect((await accepted.json()).postgres.ssh).toEqual({
+      host: "database.example", port: 2222, username: "minigames-tunnel", remote_port: 10864,
+      host_key: hostKey, private_key: privateKey,
+    });
+
+    mocks.query.mockClear();
+    for (const invalid of [
+      { SCHEDULER_POSTGRES_SSH_HOST_KEY: undefined },
+      { SCHEDULER_POSTGRES_SSH_URL: "ssh://minigames-tunnel@database.example:2222?proxy=other" },
+      { SCHEDULER_POSTGRES_SSH_PRIVATE_KEY: "invalid" },
+      { SCHEDULER_POSTGRES_URL: env.SCHEDULER_POSTGRES_URL },
+    ]) {
+      const response = await app.request(url, auth, { ...tunnelEnv, ...invalid });
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain("PRIVATE KEY");
+    }
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
 
   it("rejects stale releases and unknown paths without signing", async () => {
     for (const body of [

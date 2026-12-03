@@ -7,14 +7,12 @@ import { z } from "zod";
 import { accessForAccount, accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, listPermissionUsers, permission, playerForAccount, playerName, provider, setPermissionGrants, unlinkPlayer } from "./identity.ts";
 import type { Provider } from "./identity.ts";
 import { playerSecretFormat, verifyPlayerSecret } from "./player-secret.ts";
-import type { OssUploadEnv } from "./oss-upload.ts";
-import type { ReleaseViewerEnv } from "./release-db.ts";
+import type { SchedulerReleaseEnv } from "./scheduler-release.ts";
 
-export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
+export type Bindings = SchedulerReleaseEnv & {
   PUBLIC_ORIGIN?: string;
   SESSION_SECRET?: string;
   IDENTITY_DATABASE_URL?: string;
-  SECRET_SALT?: string;
   MUA_CLIENT_ID?: string;
   MUA_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
@@ -28,8 +26,6 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
   S3_SIGNER_PROFILE?: string;
   HOST_AGENT_URL?: string;
   HOST_AGENT_TOKEN?: string;
-  SCHEDULER_API_KEY?: string;
-  SCHEDULER_POSTGRES_URL?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   TELEMETRY_DATABASE_URL?: string;
