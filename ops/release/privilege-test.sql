@@ -81,6 +81,9 @@ DO $$ BEGIN
   IF release.current_release()->>'id' <> '11111111-1111-4111-8111-111111111111' THEN
     RAISE EXCEPTION 'approved release is not visible to Scheduler';
   END IF;
+  IF release.current_release()->>'version' IS DISTINCT FROM '1.0.0' THEN
+    RAISE EXCEPTION 'approved version is not visible to Scheduler';
+  END IF;
   BEGIN
     PERFORM release.request_downloads('22222222-2222-4222-8222-222222222222','[]');
     RAISE EXCEPTION 'unapproved download request accepted';

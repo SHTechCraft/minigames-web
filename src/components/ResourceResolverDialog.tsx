@@ -16,6 +16,11 @@ export type ResourceResolverDialogProps = {
 
 export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onClose }: ResourceResolverDialogProps) {
   const uploadInput = useRef<HTMLInputElement>(null);
+  const uploadId = useRef("");
+  const pickJar = (id: string | undefined) => {
+    uploadId.current = id?.trim() ?? "";
+    uploadInput.current?.click();
+  };
   const [query, setQuery] = useState("");
   const [privateId, setPrivateId] = useState("");
   const [items, setItems] = useState<Candidate[]>([]);
@@ -26,6 +31,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState<string[]>([]);
+  const [privateOpen, setPrivateOpen] = useState(false);
 
   async function search() {
     if (!query.trim()) return;
@@ -65,7 +71,9 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   }
 
   async function resolve(candidate: Candidate) {
+    if (busy) return;
     setSelected(candidate);
+    setResolution(undefined);
     setBusy(true);
     setError("");
     try {
@@ -115,7 +123,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   }
 
   async function upload(file?: File) {
-    const id = privateId.trim() || selected?.id;
+    const id = uploadId.current;
     if (!file || !id) {
       setError("请先填写资源 ID");
       return;
@@ -145,16 +153,11 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   }
 
   return (
-    <Dialog
-      title="添加服务端资源"
-      description={`目标环境：${loader} · Minecraft ${gameVersion}`}
-      size="lg"
-      onClose={onClose}
-    >
+    <Dialog title="添加资源" description={`${loader} ${gameVersion}`} size="lg" onClose={onClose}>
       <div className="space-y-4">
         <form
           noValidate
-          className="space-y-3"
+          className="space-y-2.5"
           onSubmit={(event) => {
             event.preventDefault();
             void search();
@@ -162,57 +165,71 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
         >
           <div className="flex gap-2">
             <Input
+              autoFocus
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索插件/模组名称，或粘贴 HTTPS 地址…"
-              aria-label="资源名称或地址"
+              placeholder="名称或 https:// 链接"
+              aria-label="资源名称或链接"
               icon={<SearchIcon className="size-3.5" />}
               onClear={() => setQuery("")}
             />
             <Button variant="solid" disabled={busy || !query.trim()} type="submit">
-              搜索或解析
+              搜索
             </Button>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Checkbox
+              checked={adjacent}
+              onCheckedChange={(checked) => {
+                setAdjacent(checked);
+                setResolution(undefined);
+              }}
+              label={<span className="text-xs">允许相邻 Minecraft 版本</span>}
+            />
+            <Button variant="text" onClick={() => setPrivateOpen((value) => !value)} aria-expanded={privateOpen}>
+              <UploadIcon className="size-3.5" />
+              上传私有 JAR
+            </Button>
+          </div>
+        </form>
 
-          <div className="flex gap-2">
+        {privateOpen && (
+          <form
+            className="flex gap-2 rounded-lg border border-border bg-surface/60 p-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (privateId.trim()) pickJar(privateId);
+            }}
+          >
             <Input
               className="font-mono text-xs"
               value={privateId}
               onChange={(event) => setPrivateId(event.target.value)}
-              placeholder="私有资源 ID（直接上传 JAR 时填写）"
+              placeholder="资源 ID"
               aria-label="私有资源 ID"
             />
-            <Button variant="outline" disabled={busy || !privateId.trim()} onClick={() => uploadInput.current?.click()}>
-              <UploadIcon className="size-3.5" />
-              <span>上传 JAR</span>
+            <Button type="submit" variant="outline" disabled={busy || !privateId.trim()}>
+              选择 JAR
             </Button>
-          </div>
+          </form>
+        )}
 
-          <Checkbox
-            checked={adjacent}
-            onCheckedChange={(checked) => {
-              setAdjacent(checked);
-              setResolution(undefined);
-            }}
-            label="显示相邻版本并锁定 SHA-256"
-          />
-        </form>
-
-        {unavailable.length > 0 && <Alert tone="neutral">以下源暂不可用：{unavailable.join("、")}</Alert>}
+        {unavailable.length > 0 && <Alert tone="neutral">暂不可用：{unavailable.join("、")}</Alert>}
 
         {items.length > 0 && (
-          <div className="max-h-60 space-y-1.5 overflow-auto rounded-lg border border-border p-1.5">
+          <div className="max-h-60 space-y-1 overflow-auto rounded-lg border border-border p-1.5">
             {items.map((candidate) => {
-              const active = selected?.id === candidate.id;
+              const active = selected?.id === candidate.id && selected.provider === candidate.provider;
               return (
                 <button
                   type="button"
                   key={`${candidate.provider}:${candidate.id}`}
                   aria-current={active ? "true" : undefined}
+                  disabled={busy}
                   onClick={() => void resolve(candidate)}
                   className={cn(
-                    "flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-all",
-                    active ? "bg-primary text-primary-foreground" : "hover:bg-accent",
+                    "flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors disabled:cursor-wait",
+                    active ? "bg-primary text-primary-foreground" : "enabled:hover:bg-accent",
                   )}
                 >
                   <span className="flex items-center justify-between gap-2">
@@ -241,14 +258,14 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
           <section className="space-y-3 rounded-xl border border-border bg-surface/60 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium text-foreground">
-                {resolution.version ? `已解析版本 ${resolution.version}` : resolution.requiresUpload || "已找到兼容文件"}
+                {resolution.resource ? (resolution.version ? resolution.version : "已找到兼容文件") : resolution.requiresUpload || "没有兼容文件"}
               </span>
               {selected && <Badge tone="neutral" className="font-mono">{selected.id}</Badge>}
             </div>
 
             {resolution.dependencies.length > 0 && (
               <div className="space-y-2 border-t border-border pt-3">
-                <p className="text-xs font-medium text-muted-foreground">前置依赖</p>
+                <p className="text-xs font-medium text-muted-foreground">依赖</p>
                 <div className="grid gap-2">
                   {resolution.dependencies.map((dependency) => (
                     <Checkbox
@@ -271,14 +288,14 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
 
             <div className="flex flex-wrap justify-end gap-2 pt-1">
               {resolution.requiresUpload && (
-                <Button variant="outline" disabled={busy || (!selected && !privateId.trim())} onClick={() => uploadInput.current?.click()}>
+                <Button variant="outline" disabled={busy || !selected} onClick={() => pickJar(selected?.id)}>
                   <UploadIcon className="size-3.5" />
-                  <span>上传私有 JAR</span>
+                  <span>上传 JAR</span>
                 </Button>
               )}
               {resolution.resource && (
                 <Button variant="solid" disabled={busy} onClick={() => void add()}>
-                  加入配置
+                  添加{dependencies.size > 0 ? `（含 ${dependencies.size} 个依赖）` : ""}
                 </Button>
               )}
             </div>
@@ -299,8 +316,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
 
         {busy && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-            <LoaderIcon className="size-3.5 text-foreground" />
-            <span>正在处理…</span>
+            <LoaderIcon className="size-3.5" />
           </div>
         )}
         {error && <Alert tone="danger">{error}</Alert>}

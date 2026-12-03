@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { findArtifactKey, findCoreKey, manifestKinds, version } from "../../shared/schema.ts";
+import { defaultMinecraftVersion, findArtifactKey, findCoreKey, manifestKinds, version } from "../../shared/schema.ts";
 import type { Bundle, Manifest, ManifestKind, ResourcePack, ResourcePacks, ServerDefinition } from "../../shared/schema.ts";
 import { packReferenceKey, readPackReference, type PackReference } from "../../shared/resource-pack-references.ts";
 import { api, commonError } from "../api.ts";
@@ -16,7 +16,7 @@ import {
   Select,
   Tabs,
 } from "../components/ui/index.tsx";
-import { ArrowUpCircleIcon, ArrowUpRightIcon, PackageIcon, SearchIcon } from "../components/ui/icons.tsx";
+import { ArrowUpCircleIcon, ArrowUpRightIcon, PackageIcon, SearchIcon, TrashIcon } from "../components/ui/icons.tsx";
 import type { PageProps } from "../contracts.ts";
 import { jsonFile, jsonText } from "../store/draft.ts";
 import type { Draft } from "../store/draft.ts";
@@ -87,6 +87,20 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
     return { manifests, packs, references };
   }, [draft.files]);
 
+  function remove(key: string) {
+    if (segment === "resourcepacks") {
+      const file = jsonFile<ResourcePacks>(draft.files, "resourcepacks.json");
+      if (!file?.packs[key]) return;
+      const next = structuredClone(file);
+      delete next.packs[key];
+      draft.patch({ "resourcepacks.json": jsonText(next) });
+      return;
+    }
+    const next = structuredClone(manifests[segment]);
+    delete next.artifacts[key];
+    draft.patch({ [`${segment}.json`]: jsonText(next) });
+  }
+
   const tabOptions = segments.map((item) => ({
     value: item.value,
     label: item.label,
@@ -101,30 +115,25 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
 
   return (
     <section className="grid gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1>资源库</h1>
-          <p className="text-sm text-muted-foreground">集中管理所有服务端核心、插件、模组、地图模板与材质包及其子服引用关系。</p>
-        </div>
-        {canEdit && (
-          <Button variant="solid" size="sm" onClick={() => setUpgrade(true)}>
-            <ArrowUpCircleIcon className="size-3.5" />
-            <span>跨版本批量升级检查</span>
-          </Button>
-        )}
-      </header>
-
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={segment} options={tabOptions} onChange={setSegment} />
-        <div className="w-full sm:w-64">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <div className="w-full sm:w-56">
           <Input
             aria-label="筛选资源"
-            placeholder="筛选资源 ID 或版本…"
+            placeholder="筛选"
             value={query}
             icon={<SearchIcon className="size-3.5" />}
             onClear={() => setQuery("")}
             onChange={(event) => setQuery(event.target.value)}
           />
+          </div>
+          {canEdit && ["plugins", "mods", "cores"].includes(segment) && (
+            <Button variant="outline" size="md" className="shrink-0" onClick={() => setUpgrade(true)} title="检查其他 Minecraft 版本的可用发行版">
+              <ArrowUpCircleIcon className="size-3.5" />
+              <span>版本迁移</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -135,8 +144,9 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
               <tr className="border-b border-border bg-muted/60 text-muted-foreground">
                 <th className="px-4 py-3 font-medium">资源</th>
                 <th className="px-4 py-3 font-medium">来源</th>
-                <th className="px-4 py-3 font-medium">哈希校验</th>
-                <th className="px-4 py-3 font-medium">引用子服</th>
+                <th className="px-4 py-3 font-medium">哈希</th>
+                <th className="px-4 py-3 font-medium">引用</th>
+                {canEdit && <th className="w-px px-2 py-3" />}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -146,7 +156,7 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
                   <tr key={key} className="align-top transition-colors hover:bg-accent/40">
                     <td className="px-4 py-3 font-mono font-medium text-foreground">
                       {label(key, resource)}
-                      {"legacy" in resource && <span className="mt-1 block text-xs font-sans text-muted-foreground">未登记</span>}
+                      {"legacy" in resource && <span className="mt-1 block font-sans text-xs text-muted-foreground">未登记</span>}
                     </td>
                     <td className="px-4 py-3">
                       <ResourceSources resource={resource} />
@@ -180,9 +190,24 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
                           </div>
                         </Collapsible>
                       ) : (
-                        <Badge tone="neutral">未引用</Badge>
+                        <span className="text-xs text-muted-foreground">未引用</span>
                       )}
                     </td>
+                    {canEdit && (
+                      <td className="px-2 py-2 text-right">
+                        {!users.length && !("legacy" in resource) && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`移除 ${key}`}
+                            title="从资源库移除"
+                            onClick={() => remove(key)}
+                          >
+                            <TrashIcon className="size-3.5" />
+                          </Button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -192,8 +217,7 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
       ) : (
         <EmptyState
           icon={<PackageIcon className="size-5" />}
-          title="暂无匹配资源"
-          description={query ? "尝试清空搜索词或切换其他资源分类。" : "当前分类下尚无记录。"}
+          title={query ? "无匹配" : "暂无资源"}
         />
       )}
 
@@ -250,7 +274,7 @@ function ResourceHashes({ resource }: { resource: CatalogResource }) {
           ...(resource.sha1 ? [["SHA-1", resource.sha1]] : []),
           ...("sha256" in resource ? [["SHA-256", resource.sha256]] : []),
         ];
-  if (!hashes.length) return <span className="text-xs text-muted-foreground">未锁定</span>;
+  if (!hashes.length) return <span className="text-xs whitespace-nowrap text-muted-foreground">未锁定</span>;
   return (
     <Collapsible title={<code className="text-xs text-muted-foreground">{hashes[0][1].slice(0, 12)}…</code>} triggerClassName="py-0 font-normal">
       <ul className="space-y-1 break-all font-mono text-[11px] text-muted-foreground">
@@ -265,11 +289,10 @@ function ResourceHashes({ resource }: { resource: CatalogResource }) {
 }
 
 function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests: Keys; onClose: () => void }) {
-  const versions = [...new Set(Object.keys(manifests.cores.artifacts).map((key) => key.split("/")[1]).filter(Boolean))].sort((a, b) =>
-    b.localeCompare(a, undefined, { numeric: true }),
-  );
-  const [source, setSource] = useState(versions[0] ?? "");
-  const [target, setTarget] = useState("");
+  const versions = [...new Set([defaultMinecraftVersion, ...Object.keys(manifests.cores.artifacts).map((key) => key.split("/")[1]).filter(Boolean)])]
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const [source, setSource] = useState<string>(defaultMinecraftVersion);
+  const [target, setTarget] = useState<string>(defaultMinecraftVersion);
   const [results, setResults] = useState<UpgradeResult[]>();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -314,7 +337,7 @@ function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests:
   }
 
   return (
-    <Dialog title="跨版本批量升级检查" description="批量检查指定版本的插件、模组与核心在目标版本下的可用发行版" size="lg" onClose={onClose}>
+    <Dialog title="版本迁移" size="lg" onClose={onClose}>
       <div className="grid gap-5">
         <form
           noValidate
@@ -324,7 +347,7 @@ function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests:
             void check();
           }}
         >
-          <Field label="源 Minecraft 版本">
+          <Field label="现有版本">
             <Select
               className="font-mono"
               value={source}
@@ -336,10 +359,10 @@ function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests:
               }}
             />
           </Field>
-          <Field label="目标 Minecraft 版本">
+          <Field label="目标版本">
             <Input
               className="font-mono"
-              placeholder="1.21.4"
+              placeholder={defaultMinecraftVersion}
               value={target}
               onChange={(event) => {
                 setTarget(event.target.value);
@@ -349,7 +372,7 @@ function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests:
             />
           </Field>
           <Button type="submit" variant="solid" disabled={busy || !valid}>
-            {busy ? "检查中…" : "开始检查"}
+            {busy ? "检查中…" : "检查"}
           </Button>
         </form>
 
@@ -377,14 +400,14 @@ function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests:
                 })}
               </div>
             ) : (
-              <Alert tone="neutral">暂无可新增的目标版本资源。</Alert>
+              <Alert tone="neutral">目标版本的资源均已存在</Alert>
             )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={onClose}>
                 取消
               </Button>
               <Button variant="solid" disabled={!selected.length} onClick={stage}>
-                写入草稿（{selected.length}）
+                加入草稿（{selected.length}）
               </Button>
             </div>
           </>

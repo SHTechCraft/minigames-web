@@ -5,6 +5,24 @@ import type { Draft } from "../store/draft.ts";
 import { Alert, Button, Collapsible, Dialog, Diff, Field, Input } from "./ui/index.tsx";
 import { FileCodeIcon } from "./ui/icons.tsx";
 
+function suggestTitle(draft: Draft) {
+  const parts: string[] = [];
+  const add = (value: string) => {
+    if (!parts.includes(value)) parts.push(value);
+  };
+  for (const [path, value] of Object.entries(draft.changes).sort(([a], [b]) => a.localeCompare(b))) {
+    const server = /^servers\/([A-Za-z0-9_-]+)\.json$/.exec(path)?.[1];
+    if (server && server !== "external-servers") {
+      const isNew = !Object.hasOwn(draft.snapshot.files, path);
+      add(value === null ? `删除 ${server}` : isNew ? `新增 ${server}` : server);
+    } else if (path.startsWith("files/")) add(path.split("/")[1] ?? path);
+    else if (path === "servers/external-servers.json") add("外服");
+    else add("资源库");
+  }
+  const text = parts.length ? `更新 ${parts.join("、")}` : "";
+  return text.length > 120 ? text.slice(0, 119) + "…" : text;
+}
+
 export default function DraftReviewSheet({
   draft,
   close,
@@ -14,15 +32,15 @@ export default function DraftReviewSheet({
   close: () => void;
   submitted: (id: string) => void;
 }) {
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(() => suggestTitle(draft));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const changes = Object.entries(draft.changes).sort(([a], [b]) => a.localeCompare(b));
 
   return (
     <Dialog
-      title="审阅并提交草稿"
-      description={`共 ${changes.length} 个文件存在改动，提交后将创建待审批变更。`}
+      title="提交变更"
+      description={`${changes.length} 个文件`}
       sheet
       onClose={() => {
         if (!sending) close();
@@ -49,10 +67,11 @@ export default function DraftReviewSheet({
           }
         }}
       >
-        <Field label="变更标题" hint="最多 120 字">
+        <Field label="标题">
           <Input
             autoFocus
-            placeholder="例如：更新 BedWars 插件版本与内存配置"
+            onFocus={(event) => event.currentTarget.select()}
+            placeholder="说明本次改动"
             value={title}
             maxLength={120}
             onChange={(event) => setTitle(event.target.value)}
@@ -62,7 +81,7 @@ export default function DraftReviewSheet({
 
         {draft.errors.length > 0 && (
           <Alert tone="danger">
-            <p className="mb-1 font-medium">提交前请先修复以下校验问题：</p>
+            <p className="mb-1 font-medium">需先修复：</p>
             <ul className="max-h-48 list-disc space-y-1 overflow-auto pl-4" aria-label="校验问题">
               {draft.errors.map((message, index) => (
                 <li key={index}>{message}</li>
@@ -81,10 +100,10 @@ export default function DraftReviewSheet({
 
         <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="outline" disabled={sending} onClick={close}>
-            继续编辑
+            取消
           </Button>
           <Button variant="solid" type="submit" disabled={sending || !title.trim() || draft.errors.length > 0}>
-            {sending ? "提交中…" : "提交变更"}
+            {sending ? "提交中…" : "提交审批"}
           </Button>
         </div>
       </form>
@@ -134,6 +153,7 @@ function ReviewFile({ draft, path, text }: { draft: Draft; path: string; text: s
           <span className="inline-flex items-center gap-2 font-mono text-xs">
             <FileCodeIcon className="size-3.5 text-muted-foreground" />
             <span className="break-all">{path}</span>
+            {(isNew || text === null) && <span className="font-sans text-[11px] text-muted-foreground">{text === null ? "删除" : "新增"}</span>}
           </span>
         }
       >
@@ -143,7 +163,7 @@ function ReviewFile({ draft, path, text }: { draft: Draft; path: string; text: s
           <div className="grid justify-items-start gap-2">
             {error && <Alert tone="danger">{error}</Alert>}
             <Button variant="outline" size="sm" disabled={loading} onClick={() => setGeneration((value) => value + 1)}>
-              {loading ? "加载中…" : error ? "重试加载差异" : "加载差异"}
+              {loading ? "加载中…" : error ? "重试" : "加载差异"}
             </Button>
           </div>
         )}

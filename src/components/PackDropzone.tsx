@@ -60,7 +60,7 @@ export default function PackDropzone({ packId, previous, onUpload }: PackDropzon
               updated_at: new Date().toISOString(),
             },
       );
-      setProgress("已上传并生成永久链接");
+      setProgress("已上传");
     } catch (cause) {
       setError(commonError(cause));
       setProgress("");
@@ -100,13 +100,10 @@ export default function PackDropzone({ packId, previous, onUpload }: PackDropzon
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground">
             {busy ? <LoaderIcon className="size-4" /> : <UploadIcon className="size-4" />}
           </span>
-          <div className="space-y-0.5">
-            <p className="text-xs font-medium text-foreground">拖拽资源包 ZIP 到此处，或点击上传</p>
-            <p className="text-[11px] text-muted-foreground">自动校验 pack.mcmeta 并生成永久直链</p>
-          </div>
+          <p className="text-xs text-muted-foreground">{previous ? "上传新版本 ZIP" : "上传材质包 ZIP"}，可拖放到此处</p>
         </div>
         <Button variant="outline" size="sm" disabled={busy} onClick={() => input.current?.click()}>
-          选择 ZIP
+          选择文件
         </Button>
       </div>
       {progress && (

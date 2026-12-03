@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { unknownPlaceholders } from "./mc-text.ts";
 
+export const defaultMinecraftVersion = "26.2";
 export const serverId = z.string().regex(/^[A-Za-z0-9_-]+$/);
 export const version = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.+-]+$/);
 export const safePath = z.string().refine((path) => path.length > 0 && !path.startsWith("/") && !path.includes("\\") && path.split("/").every((part) => part !== "" && part !== "." && part !== ".."), "unsafe relative path");

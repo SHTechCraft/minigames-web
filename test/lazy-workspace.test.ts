@@ -31,8 +31,8 @@ describe("lazy release workspace", () => {
       revision: revision.id, version: "1.0.0",
       files: { "servers/Lobby.json": "{\n  \"name\": \"Lobby\"\n}\n" },
       attachments: {
-        "files/layer/config.yml": { size: 4, editable: true },
-        "files/layer/archive.bin": { size: 4, editable: false },
+        "files/layer/config.yml": { size: 4, sha256: "a".repeat(64), editable: true },
+        "files/layer/archive.bin": { size: 4, sha256: "a".repeat(64), editable: false },
       },
     });
     expect(mocks.getCasText).not.toHaveBeenCalled();

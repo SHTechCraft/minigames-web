@@ -23,6 +23,18 @@ async function request(env: Bindings, path: string, body?: unknown) {
   }, unavailable, body === undefined ? 5000 : 120_000);
 }
 
+const hostStatus = z.object({
+  release_mode: z.string().optional().catch(undefined),
+  applied_revision: z.unknown().optional(),
+  servers: z.array(z.object({ server_id: z.string(), state: z.string() }).catch({ server_id: "", state: "" })).catch([]),
+  players: z.array(z.object({ server_id: z.string().nullable().optional(), username: z.string().optional() }).catch({})).catch([]),
+  update: z.object({
+    phase: z.string().optional(), message: z.string().optional(),
+    completed: z.number().optional(), total: z.number().optional(),
+    servers: z.record(z.string(), z.string()).optional(),
+  }).nullable().catch(null),
+});
+
 export const runtime = new Hono<{ Bindings: Bindings }>();
 runtime.get("/prod/status", async (c) => {
   const host = await request(c.env, "prod/status").catch((error: unknown) => {
@@ -36,10 +48,15 @@ runtime.get("/prod/status", async (c) => {
     applied_version: versions?.applied_version ?? null,
     release_ready: host?.release_mode === "postgresql" && versions !== undefined,
   };
-  if (host) return c.json({
-    connected: true, ...release, applied_revision: host.applied_revision,
-    players: host.players, servers: host.servers, update: host.update,
-  });
+  if (host) {
+    const parsed = hostStatus.parse(host);
+    return c.json({
+      connected: true, ...release, applied_revision: typeof parsed.applied_revision === "string" ? parsed.applied_revision : null,
+      players: parsed.players.map((player) => ({ server_id: player.server_id ?? null, username: player.username ?? null })),
+      servers: parsed.servers.filter((server) => server.server_id),
+      update: parsed.update ?? null,
+    });
+  }
   return c.json({ ...release, connected: false, ...(archive && { archive }) });
 });
 runtime.post("/prod/update", async (c) => {

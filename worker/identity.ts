@@ -225,3 +225,20 @@ export async function exchangeCode(env: Bindings, name: Provider, code: string, 
   if (!nonce || claims.nonce !== nonce) throw new Error("Pocket ID nonce mismatch");
   return { provider: name, subject: claims.sub };
 }
+
+export async function muaDisplayNames(env: Bindings, subjects: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(subjects)].filter(Boolean);
+  if (!unique.length || !env.IDENTITY_DATABASE_URL) return {};
+  try {
+    return await database(env, async (db) => {
+      const rows = z.array(z.object({ subject: z.string(), name: z.string().nullable() })).parse((await db.query(
+        `SELECT l.subject, coalesce(l.nickname, p.name) AS name FROM identity.links l
+           LEFT JOIN identity.players p ON p.account_id=l.account_id
+          WHERE l.provider='mua' AND l.subject=ANY($1::text[])`, [unique],
+      )).rows);
+      return Object.fromEntries(rows.flatMap((row) => row.name ? [[row.subject, row.name]] : []));
+    });
+  } catch {
+    return {};
+  }
+}

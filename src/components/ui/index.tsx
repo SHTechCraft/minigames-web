@@ -6,8 +6,13 @@ import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
+import { createContext, useContext, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, MinusIcon, PlusIcon, XIcon } from "./icons.tsx";
+
+/** 只读区域：其中的表单控件显示数值但不可修改。 */
+export const ReadOnlyContext = createContext(false);
+const useLocked = () => useContext(ReadOnlyContext);
 
 export function cn(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
@@ -81,6 +86,8 @@ export function Input({
   onClear,
   ...props
 }: ComponentProps<"input"> & { icon?: ReactNode; onClear?: () => void }) {
+  const locked = useLocked();
+  if (locked && !props.readOnly) props = { ...props, readOnly: true };
   if (icon || onClear) {
     return (
       <div className="relative flex w-full items-center">
@@ -90,11 +97,11 @@ export function Input({
           className={cn(
             "h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground/70 hover:border-foreground/35 focus-visible:border-foreground focus-visible:ring-2 focus-visible:ring-ring/15 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
             icon ? "pl-9" : "",
-            onClear && props.value ? "pr-8" : "",
+            onClear && props.value && !props.readOnly ? "pr-8" : "",
             className,
           )}
         />
-        {onClear && props.value ? (
+        {onClear && props.value && !props.readOnly ? (
           <button
             type="button"
             aria-label="清空"
@@ -139,12 +146,16 @@ export function NumberInput({
   className?: string;
   "aria-label"?: string;
 }) {
+  const locked = useLocked();
+  // 编辑中保留原始文本，允许暂时清空；失焦后回到实际值。
+  const [text, setText] = useState<string>();
   const numeric = typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const bump = (delta: number) => {
     const base = numeric ?? (min ?? 0);
     let next = base + delta;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
+    setText(undefined);
     onChange(String(next));
   };
   return (
@@ -159,45 +170,53 @@ export function NumberInput({
         type="text"
         inputMode="numeric"
         aria-label={ariaLabel}
-        value={value === "" ? "" : String(value)}
+        value={text ?? (value === "" ? "" : String(value))}
         placeholder={placeholder}
         disabled={disabled}
+        readOnly={locked}
         onChange={(event) => {
-          const raw = event.target.value;
-          if (raw === "" || /^-?\d*$/.test(raw)) onChange(raw);
+          const raw = event.target.value.trim();
+          if (raw !== "" && !/^-?\d*$/.test(raw)) return;
+          setText(raw);
+          if (raw !== "-") onChange(raw);
         }}
+        onBlur={() => setText(undefined)}
         className="h-full min-w-0 flex-1 bg-transparent px-3 font-mono text-sm tabular-nums text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
       />
-      <div className="flex h-full shrink-0 items-center border-l border-border">
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="减少"
-          disabled={disabled || (min !== undefined && numeric !== undefined && numeric <= min)}
-          onClick={() => bump(-step)}
-          className="flex h-full w-7 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
-        >
-          <MinusIcon className="size-3" />
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="增加"
-          disabled={disabled || (max !== undefined && numeric !== undefined && numeric >= max)}
-          onClick={() => bump(step)}
-          className="flex h-full w-7 items-center justify-center border-l border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
-        >
-          <PlusIcon className="size-3" />
-        </button>
-      </div>
+      {!locked && (
+        <div className="flex h-full shrink-0 items-center border-l border-border">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="减少"
+            disabled={disabled || (min !== undefined && numeric !== undefined && numeric <= min)}
+            onClick={() => bump(-step)}
+            className="flex h-full w-7 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+          >
+            <MinusIcon className="size-3" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="增加"
+            disabled={disabled || (max !== undefined && numeric !== undefined && numeric >= max)}
+            onClick={() => bump(step)}
+            className="flex h-full w-7 items-center justify-center border-l border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+          >
+            <PlusIcon className="size-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
+  const locked = useLocked();
   return (
     <textarea
       {...props}
+      readOnly={props.readOnly || locked}
       className={cn(
         "block w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground/70 hover:border-foreground/35 focus-visible:border-foreground focus-visible:ring-2 focus-visible:ring-ring/15 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
         className,
@@ -225,9 +244,10 @@ export function Select({
   className?: string;
   "aria-label"?: string;
 }) {
+  const locked = useLocked();
   const current = options.find((item) => item.value === value);
   return (
-    <BaseSelect.Root value={value} onValueChange={(next) => { if (next !== null) onValueChange(next); }} disabled={disabled}>
+    <BaseSelect.Root value={value} onValueChange={(next) => { if (next !== null) onValueChange(next); }} disabled={disabled} readOnly={locked}>
       <BaseSelect.Trigger
         aria-label={ariaLabel}
         className={cn(
@@ -238,9 +258,11 @@ export function Select({
         <span className={cn("truncate", !current && "text-muted-foreground")}>
           {current ? current.label : placeholder}
         </span>
-        <BaseSelect.Icon className="shrink-0 text-muted-foreground">
-          <ChevronDownIcon className="size-3.5" />
-        </BaseSelect.Icon>
+        {!locked && (
+          <BaseSelect.Icon className="shrink-0 text-muted-foreground">
+            <ChevronDownIcon className="size-3.5" />
+          </BaseSelect.Icon>
+        )}
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
         <BaseSelect.Positioner sideOffset={6} alignItemWithTrigger={false} className="z-50 outline-none">
@@ -281,12 +303,14 @@ export function Checkbox({
   description?: ReactNode;
   className?: string;
 }) {
+  const locked = useLocked();
   return (
-    <label className={cn("inline-flex items-start gap-2.5 text-sm select-none", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer", className)}>
+    <label className={cn("inline-flex items-start gap-2.5 text-sm select-none", disabled ? "cursor-not-allowed opacity-50" : locked ? "" : "cursor-pointer", className)}>
       <BaseCheckbox.Root
         checked={checked}
         onCheckedChange={onCheckedChange}
         disabled={disabled}
+        readOnly={locked}
         className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-foreground/35 bg-background text-primary-foreground transition-all data-[checked]:border-primary data-[checked]:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <BaseCheckbox.Indicator className="flex items-center justify-center">
@@ -314,11 +338,13 @@ export function Switch({
   disabled?: boolean;
   "aria-label"?: string;
 }) {
+  const locked = useLocked();
   return (
     <BaseSwitch.Root
       checked={checked}
       onCheckedChange={onCheckedChange}
       disabled={disabled}
+      readOnly={locked}
       aria-label={ariaLabel}
       className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent bg-input transition-colors data-[checked]:bg-primary data-[disabled]:opacity-45"
     >
@@ -342,11 +368,12 @@ export function SwitchRow({
   disabled?: boolean;
   className?: string;
 }) {
+  const locked = useLocked();
   return (
     <label
       className={cn(
-        "flex items-center justify-between gap-4 rounded-lg border border-border bg-surface/60 px-3.5 py-2.5 transition-colors hover:border-foreground/25",
-        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+        "flex items-center justify-between gap-4 rounded-lg border border-border bg-surface/60 px-3.5 py-2.5 transition-colors",
+        disabled ? "cursor-not-allowed opacity-50" : locked ? "" : "cursor-pointer hover:border-foreground/25",
         className,
       )}
     >
@@ -626,8 +653,7 @@ export function Diff({ patch }: { patch: string }) {
   }
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-surface">
-      <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3.5 py-1.5 font-mono text-[11px] text-muted-foreground">
-        <span>Unified Diff</span>
+      <div className="flex items-center justify-end border-b border-border bg-muted/40 px-3.5 py-1.5 font-mono text-[11px] text-muted-foreground">
         <span className="flex items-center gap-2 tabular-nums">
           <span className="font-semibold text-foreground">+{added}</span>
           <span>−{removed}</span>
@@ -664,4 +690,25 @@ export function EmptyState({ icon, title, description, action }: { icon?: ReactN
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
+}
+
+export function formatBytes(size?: number | null) {
+  if (size === undefined || size === null || !Number.isFinite(size)) return "—";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let value = size;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
+export function formatTime(value: string | number | Date) {
+  const date = new Date(value);
+  const diff = Date.now() - date.getTime();
+  if (diff >= 0 && diff < 60_000) return "刚刚";
+  if (diff >= 0 && diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff >= 0 && diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }

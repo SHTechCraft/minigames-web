@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { versionBumps } from "../shared/release-version.ts";
 import { z } from "zod";
 import { assets } from "./assets.ts";
-import { accessForAccount } from "./identity.ts";
+import { accessForAccount, muaDisplayNames } from "./identity.ts";
 import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChangeFile, workspaceChanges, workspaceFile, workspaceSnapshot } from "./release-workspace.ts";
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
@@ -49,7 +49,12 @@ app.get("/api/snapshot", async (c) => c.json(await workspaceSnapshot(c.env)));
 app.get("/api/snapshot/file", async (c) => c.json(await workspaceFile(
   c.env, revision.parse(c.req.query("revision")), configPath.parse(c.req.query("path")),
 )));
-app.get("/api/changes", async (c) => c.json(await workspaceChanges(c.env)));
+app.get("/api/changes", async (c) => {
+  const { changes } = await workspaceChanges(c.env);
+  const names = await muaDisplayNames(c.env, changes.map((change) => change.submittedBy));
+  const actor = c.get("actor");
+  return c.json({ changes: changes.map((change) => ({ ...change, submittedByName: names[change.submittedBy] ?? null, mine: change.submittedBy === actor })) });
+});
 app.post("/api/changes", requirePermission("canEdit"), async (c) => {
   const input = z.strictObject({
     revision, title: z.string().trim().min(1).max(120),
@@ -57,9 +62,11 @@ app.post("/api/changes", requirePermission("canEdit"), async (c) => {
   }).parse(await c.req.json());
   return c.json(await submitWorkspaceChange(c.env, input, c.get("actor")), 201);
 });
-app.get("/api/changes/:id", async (c) => c.json(await workspaceChange(
-  c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"), c.get("canEdit"),
-)));
+app.get("/api/changes/:id", async (c) => {
+  const change = await workspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"), c.get("canEdit"));
+  const names = await muaDisplayNames(c.env, [change.submittedBy]);
+  return c.json({ ...change, submittedByName: names[change.submittedBy] ?? null, mine: change.submittedBy === c.get("actor") });
+});
 app.get("/api/changes/:id/file", async (c) => c.json(await workspaceChangeFile(
   c.env, revision.parse(c.req.param("id")), configPath.parse(c.req.query("path")),
 )));

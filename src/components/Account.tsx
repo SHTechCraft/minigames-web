@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, commonError } from "../api.ts";
 import type { Permissions } from "../contracts.ts";
 import { Alert, Badge, Button, Card, CardHeader, Checkbox, Dialog, Field, Input, buttonClasses } from "./ui/index.tsx";
-import { ArrowUpRightIcon, BrandMark } from "./ui/icons.tsx";
+import { ArrowUpRightIcon, BrandMark, LoaderIcon, RefreshIcon } from "./ui/icons.tsx";
 
 export type Permission = "admin.view" | "admin.server" | "admin.superadmin";
 export type AccountSession = {
@@ -58,41 +58,38 @@ export default function Account({
     return (
       <div className="grid gap-4">
         {status === "linked" && <Alert tone="positive">绑定成功</Alert>}
-        {status && status !== "linked" && <Alert tone="danger">授权未完成，请重试</Alert>}
+        {status && status !== "linked" && <Alert tone="danger">{status === "expired" ? "登录已过期，请重试" : "授权未完成，请重试"}</Alert>}
         <Card className="grid gap-5 p-6">
           <div className="flex items-center gap-3">
             <span className="flex size-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <BrandMark className="size-5" />
             </span>
-            <div>
-              <h2 className="text-base font-semibold">身份认证</h2>
-              <p className="text-xs text-muted-foreground">选择一种方式进入配置控制台</p>
-            </div>
+            <h1 className="text-base font-semibold">登录 SHTechCraft</h1>
           </div>
 
           <div className="grid gap-2.5">
             {session.configured && (
               <a className={buttonClasses("solid", "md", "w-full justify-between no-underline")} href="/api/auth/login/mua">
-                <span>使用 MUA 登录</span>
+                <span>MUA</span>
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
             {session.pocketIdConfigured && (
               <a className={buttonClasses(session.configured ? "outline" : "solid", "md", "w-full justify-between no-underline")} href="/api/auth/login/pocketid">
-                <span>使用 Pocket ID 登录</span>
+                <span>Pocket ID</span>
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
             {session.githubConfigured && (
               <a className={buttonClasses("outline", "md", "w-full justify-between no-underline")} href="/api/auth/login/github">
-                <span>使用 GitHub 登录</span>
+                <span>GitHub</span>
                 <ArrowUpRightIcon className="size-4" />
               </a>
             )}
           </div>
 
           {!session.configured && !session.githubConfigured && !session.pocketIdConfigured && (
-            <Alert tone="neutral">登录服务未配置，请联系管理员检查环境变量。</Alert>
+            <Alert tone="neutral">登录服务未配置</Alert>
           )}
         </Card>
       </div>
@@ -126,23 +123,20 @@ export default function Account({
       {status && status !== "linked" && <Alert tone="danger">授权未完成，请重试</Alert>}
 
       <Card>
-        <CardHeader title="账号绑定" description="管理登录身份与游戏角色绑定" />
+        <CardHeader title="绑定" />
         <div className="divide-y divide-border">
           <div className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-0">
-            <div className="space-y-0.5">
-              <div className="text-sm font-medium text-foreground">GitHub</div>
-              <div className="text-xs text-muted-foreground">登录身份</div>
-            </div>
+            <div className="text-sm font-medium text-foreground">GitHub</div>
             <div className="flex items-center gap-2">
               {session.githubLogin ? (
                 <>
                   <Badge tone="positive">
                     <code>{session.githubLogin}</code>
                   </Badge>
-                  <LinkAccount provider="github" label="重新授权" />
+                  <LinkAccount provider="github" label="重新绑定" />
                 </>
               ) : session.githubConfigured ? (
-                <LinkAccount provider="github" label="授权 GitHub" primary={!!session.player} />
+                <LinkAccount provider="github" label="绑定" />
               ) : (
                 <Badge tone="neutral">未配置</Badge>
               )}
@@ -151,28 +145,26 @@ export default function Account({
 
           {(session.pocketIdConfigured || session.pocketIdLinked) && (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-              <div className="space-y-0.5">
-                <div className="text-sm font-medium text-foreground">Pocket ID</div>
-                <div className="text-xs text-muted-foreground">统一身份认证</div>
-              </div>
+              <div className="text-sm font-medium text-foreground">Pocket ID</div>
               <div className="flex items-center gap-2">
                 {session.pocketIdLinked && <Badge tone="positive">已绑定</Badge>}
-                {session.pocketIdConfigured && <LinkAccount provider="pocketid" label={session.pocketIdLinked ? "重新绑定" : "绑定 Pocket ID"} />}
+                {session.pocketIdConfigured && <LinkAccount provider="pocketid" label={session.pocketIdLinked ? "重新绑定" : "绑定"} />}
               </div>
             </div>
           )}
 
           {(session.configured || session.muaLinked) && (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-              <div className="space-y-0.5">
-                <div className="text-sm font-medium text-foreground">MUA</div>
-              </div>
+              <div className="text-sm font-medium text-foreground">MUA</div>
               {session.muaNickname ? (
                 <Badge tone="positive">{session.muaNickname}</Badge>
               ) : session.muaLinked ? (
-                <LinkAccount provider="mua" label="重新授权 MUA" primary={!session.player} />
+                <div className="flex items-center gap-2">
+                  <Badge tone="positive">已绑定</Badge>
+                  <LinkAccount provider="mua" label="重新绑定" />
+                </div>
               ) : (
-                <LinkAccount provider="mua" label="绑定 MUA" primary={!session.player} />
+                <LinkAccount provider="mua" label="绑定" primary />
               )}
             </div>
           )}
@@ -181,9 +173,11 @@ export default function Account({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div id="player-binding" className="text-sm font-medium text-foreground">
-                  Minecraft 玩家 ID
+                  Minecraft 玩家
                 </div>
-                <div className="text-xs text-muted-foreground">在大厅执行 <code>/secret</code> 获取绑定码</div>
+                {!session.player && session.muaLinked && session.playerBindConfigured && (
+                  <div className="text-xs text-muted-foreground">在大厅执行 <code>/secret</code> 获取 Secret</div>
+                )}
               </div>
               {session.player ? (
                 <div className="flex flex-wrap items-center gap-2">
@@ -199,19 +193,19 @@ export default function Account({
                       setUnlinking(true);
                     }}
                   >
-                    取消绑定
+                    解绑
                   </Button>
                 </div>
               ) : !session.muaLinked ? (
-                <Badge tone="neutral">请先绑定 MUA</Badge>
+                <span className="text-xs text-muted-foreground">需先绑定 MUA</span>
               ) : !session.playerBindConfigured ? (
-                <Badge tone="neutral">未配置</Badge>
+                <span className="text-xs text-muted-foreground">未开放</span>
               ) : null}
             </div>
 
             {!session.player && session.muaLinked && session.playerBindConfigured && (
               <form aria-labelledby="player-binding" noValidate className="grid gap-3 rounded-lg border border-border bg-surface/60 p-4" onSubmit={submitPlayer}>
-                <Field label="游戏内玩家名" hint="1–16 位字母、数字或下划线">
+                <Field label="玩家名">
                   <Input
                     name="player"
                     placeholder="Steve"
@@ -237,7 +231,7 @@ export default function Account({
                 {error && <Alert tone="danger">{error}</Alert>}
                 <div>
                   <Button type="submit" variant="solid" size="sm" disabled={pending || !playerName.trim() || !playerSecret.trim()}>
-                    {pending ? "绑定中…" : "绑定玩家"}
+                    {pending ? "绑定中…" : "绑定"}
                   </Button>
                 </div>
               </form>
@@ -250,19 +244,16 @@ export default function Account({
 
       {unlinking && session.player && (
         <Dialog
-          title="取消玩家绑定"
+          title={`解绑 ${session.player.name}？`}
           size="sm"
           onClose={() => {
             if (!pending) setUnlinking(false);
           }}
         >
-          <p className="text-sm text-muted-foreground">
-            确认解除 <code className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{session.player.name}</code> 与当前 MUA 账号的绑定吗？
-          </p>
-          {error && <Alert tone="danger" className="mt-3">{error}</Alert>}
-          <div className="mt-6 flex justify-end gap-2">
+          {error && <Alert tone="danger" className="mb-4">{error}</Alert>}
+          <div className="flex justify-end gap-2">
             <Button variant="outline" disabled={pending} onClick={() => setUnlinking(false)}>
-              保留绑定
+              取消
             </Button>
             <Button
               variant="destructive"
@@ -281,7 +272,7 @@ export default function Account({
                 }
               }}
             >
-              {pending ? "解绑中…" : "确认解绑"}
+              {pending ? "解绑中…" : "解绑"}
             </Button>
           </div>
         </Dialog>
@@ -303,7 +294,7 @@ type PermissionUser = {
 const grantOptions: { value: Permission; label: string }[] = [
   { value: "admin.view", label: "查看" },
   { value: "admin.server", label: "编辑" },
-  { value: "admin.superadmin", label: "生产审批" },
+  { value: "admin.superadmin", label: "审批" },
 ];
 
 function PermissionManager({ currentAccountId, reloadSession }: { currentAccountId: string | null; reloadSession: () => void }) {
@@ -312,6 +303,12 @@ function PermissionManager({ currentAccountId, reloadSession }: { currentAccount
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    void load(undefined, true);
+    // 仅首次进入时加载
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function load(after?: string, replace = false) {
     setBusy("load");
@@ -347,10 +344,10 @@ function PermissionManager({ currentAccountId, reloadSession }: { currentAccount
   return (
     <Card>
       <CardHeader
-        title="控制台权限"
+        title="权限"
         action={
-          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void load(undefined, true)}>
-            {busy === "load" ? "读取中…" : loaded ? "刷新" : "读取用户"}
+          <Button size="icon" variant="ghost" aria-label="刷新" title="刷新" disabled={Boolean(busy)} onClick={() => void load(undefined, true)}>
+            {busy === "load" ? <LoaderIcon className="size-3.5" /> : <RefreshIcon className="size-3.5" />}
           </Button>
         }
       />
@@ -362,10 +359,10 @@ function PermissionManager({ currentAccountId, reloadSession }: { currentAccount
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{user.muaNickname ?? user.playerName ?? user.accountId}</div>
                 <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-                  {user.muaSubject && <code>{user.muaSubject}</code>}
+                  {user.playerName && user.muaNickname && <code>{user.playerName}</code>}
                   {user.githubLinked && <span>GitHub</span>}
                   {user.pocketIdLinked && <span>Pocket ID</span>}
-                  {!user.muaSubject && <span>未验证 MUA</span>}
+                  {!user.muaSubject && <span>未绑定 MUA</span>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-3">

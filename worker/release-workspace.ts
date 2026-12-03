@@ -52,7 +52,7 @@ export async function workspaceSnapshot(env: Env) {
     files: configFiles(value),
     attachments: Object.fromEntries(Object.entries(value.objects)
       .filter(([path]) => path.startsWith("files/"))
-      .map(([path, meta]) => [path, { size: meta.size, editable: readable(path, meta) }])),
+      .map(([path, meta]) => [path, { size: meta.size, sha256: meta.sha256, editable: readable(path, meta) }])),
   };
 }
 

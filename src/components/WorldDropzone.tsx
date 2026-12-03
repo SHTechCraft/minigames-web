@@ -71,7 +71,7 @@ export default function WorldDropzone({ onUpload }: WorldDropzoneProps) {
         setProgress(`上传 ${Math.round((done / blob.size) * 100)}%`),
       );
       onUpload({ target: "world.tar.gz", sha256, size: blob.size, source: { type: "oss", key: objectKey } });
-      setProgress("已上传并绑定为地图模板");
+      setProgress("已上传");
     } catch (cause) {
       setError(commonError(cause));
       setProgress("");
@@ -127,17 +127,14 @@ export default function WorldDropzone({ onUpload }: WorldDropzoneProps) {
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground">
             {busy ? <LoaderIcon className="size-4" /> : <UploadIcon className="size-4" />}
           </span>
-          <div className="space-y-0.5">
-            <p className="text-xs font-medium text-foreground">拖拽世界归档或文件夹到此处</p>
-            <p className="text-[11px] text-muted-foreground">支持 ZIP / TAR.GZ / TAR.ZST，自动清洗为 world/level.dat</p>
-          </div>
+          <p className="text-xs text-muted-foreground" title="ZIP / TAR.GZ / TAR.ZST 或世界目录">上传地图模板，可拖放到此处</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={() => archiveInput.current?.click()}>
-            选择归档
+            归档
           </Button>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => directoryInput.current?.click()}>
-            选择目录
+            目录
           </Button>
         </div>
       </div>

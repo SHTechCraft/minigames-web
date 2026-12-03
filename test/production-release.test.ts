@@ -29,8 +29,22 @@ describe("production PostgreSQL release", () => {
     const res = await runtime.request(url + "status", {}, env);
     expect(await res.json()).toEqual({
       connected: true, release_ready: true, target_revision: target, applied_revision: old,
-      target_version: "1.2.0", applied_version: "1.1.1",
+      target_version: "1.2.0", applied_version: "1.1.1", players: [], servers: [], update: null,
     });
+  });
+
+  it("forwards only the runtime fields the panel renders", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+      release_mode: "postgresql", applied_revision: old,
+      servers: [{ server_id: "Lobby", state: "ready", pid: 42, work_dir: "/srv/prod/Lobby", log_file: "/srv/prod/Lobby.log" }],
+      players: [{ uuid: "00000000-0000-4000-8000-000000000000", username: "Steve", ping_ms: 20, server_id: "Lobby" }],
+      update: { phase: "complete", message: "done", completed: 1, total: 1, applied_git_sha: "a".repeat(40) },
+    }));
+    const body = await (await runtime.request(url + "status", {}, env)).json();
+    expect(body.servers).toEqual([{ server_id: "Lobby", state: "ready" }]);
+    expect(body.players).toEqual([{ server_id: "Lobby", username: "Steve" }]);
+    expect(body.update).toEqual({ phase: "complete", message: "done", completed: 1, total: 1 });
+    expect(JSON.stringify(body)).not.toContain("/srv/prod");
   });
 
   it("never dispatches force, an old target, or an update to a Git-only host", async () => {

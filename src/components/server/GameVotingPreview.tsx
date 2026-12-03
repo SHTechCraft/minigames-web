@@ -22,9 +22,9 @@ const Text = ({ value }: { value: string }) => (
 
 export default function GameVotingPreview({ game }: { game: GameVoting }) {
   return (
-    <Card className="space-y-3" aria-label="大厅菜单即时预览">
+    <Card className="space-y-3" aria-label="预览">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold tracking-tight text-foreground">大厅菜单即时预览</span>
+        <span className="text-xs font-semibold tracking-tight text-foreground">预览</span>
         <Badge tone="neutral" className="font-mono">
           {game.material.replaceAll("_", " ")}
         </Badge>

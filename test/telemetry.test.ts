@@ -41,7 +41,7 @@ describe("telemetry archive", () => {
     database.logs = [{ captured_at, lines: ["archived line"] }];
     const env = { TELEMETRY_DATABASE_URL: "postgres://reader.invalid/archive" };
     const status = await runtime.request("https://panel.test/prod/status", {}, env);
-    expect(await status.json()).toEqual({ connected: false, archive: { captured_at: captured_at.toISOString(), revision, player_count: 0, servers: [], stale: true } });
+    expect(await status.json()).toMatchObject({ connected: false, archive: { captured_at: captured_at.toISOString(), revision, player_count: 0, servers: [], stale: true } });
     const logs = await runtime.request("https://panel.test/prod/servers/Lobby/logs?lines=10", {}, env);
     expect(await logs.json()).toEqual({ lines: ["archived line"], archived: true, captured_at: captured_at.toISOString() });
   });

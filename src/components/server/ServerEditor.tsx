@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { GameVoting, Manifest, ResourceFile, ResourcePack, ResourcePacks, ServerDefinition } from "../../../shared/schema.ts";
 import { editablePath, findArtifactKey, version as versionSchema } from "../../../shared/schema.ts";
@@ -16,20 +16,30 @@ import {
   Field,
   Input,
   NumberInput,
+  ReadOnlyContext,
   Select,
   Switch,
   SwitchRow,
   Tabs,
   Textarea,
   cn,
+  formatBytes,
 } from "../ui/index.tsx";
-import { FileCodeIcon, FolderIcon, PackageIcon, PlusIcon, TrashIcon } from "../ui/icons.tsx";
+import { FileCodeIcon, FolderIcon, LoaderIcon, PackageIcon, PlusIcon, TrashIcon } from "../ui/icons.tsx";
 import PackDropzone from "../PackDropzone.tsx";
 import ResourceResolverDialog from "../ResourceResolverDialog.tsx";
 import WorldDropzone from "../WorldDropzone.tsx";
 import GameVotingPreview from "./GameVotingPreview.tsx";
+import { stateLabels } from "../../runtime.ts";
 
-type Props = { id: string; definition: ServerDefinition; draft: Draft; actions: ReactNode; readOnly?: boolean };
+type Props = {
+  id: string;
+  definition: ServerDefinition;
+  draft: Draft;
+  actions: ReactNode;
+  readOnly?: boolean;
+  runtime?: { state?: string; online: number };
+};
 type Tab = "runtime" | "components" | "world" | "lobby" | "files";
 const copy = <T,>(value: T): T => structuredClone(value);
 const lines = (value?: string[]) => (value ?? []).join("\n");
@@ -59,8 +69,8 @@ const soloStartupOptions = [
   { value: "always", label: "常驻运行" },
 ];
 
-export default function ServerEditor({ id, definition, draft, actions, readOnly = false }: Props) {
-  const [tab, setTab] = useState<Tab>(readOnly ? "files" : "runtime");
+export default function ServerEditor({ id, definition, draft, actions, readOnly = false, runtime }: Props) {
+  const [tab, setTab] = useState<Tab>("runtime");
   const [resolver, setResolver] = useState<"plugins" | "mods" | null>(null);
   const save = (next: ServerDefinition, extra: Record<string, string | null> = {}) =>
     draft.patch({ [`servers/${id}.json`]: jsonText(next), ...extra });
@@ -91,6 +101,17 @@ export default function ServerEditor({ id, definition, draft, actions, readOnly 
   const loader = definition.core.kind === "velocity" ? "velocity" : definition.core.kind === "fabric" ? "fabric" : "paper";
   const componentKind = definition.core.kind === "fabric" ? "mods" : "plugins";
   const componentCount = (definition[componentKind] ?? []).length;
+  const proxy = definition.core.kind === "velocity";
+  const fixedServer = id === "Proxy" || id === "Lobby";
+
+  const tabs: { value: Tab; label: string; count?: number }[] = [
+    { value: "runtime", label: "运行" },
+    { value: "components", label: componentKind === "mods" ? "模组" : "插件", count: componentCount },
+    ...(proxy ? [] : [{ value: "world" as const, label: "世界" }]),
+    ...(fixedServer || proxy ? [] : [{ value: "lobby" as const, label: "大厅菜单" }]),
+    { value: "files", label: "文件" },
+  ];
+  const activeTab = tabs.some((item) => item.value === tab) ? tab : "runtime";
 
   const addResolved = (kind: "plugins" | "mods", items: { id: string; resource: ResourceFile }[]) => {
     const path = `${kind}.json`;
@@ -111,36 +132,34 @@ export default function ServerEditor({ id, definition, draft, actions, readOnly 
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="font-mono text-xl font-semibold tracking-tight">{id}</h2>
           <Badge tone="neutral" className="font-mono">
-            {definition.core.kind} · {definition.core.minecraft_version}
+            {definition.core.kind} {definition.core.minecraft_version} · Java {definition.core.java}
           </Badge>
-          <Badge tone="neutral" className="font-mono">
-            Java {definition.core.java}
-          </Badge>
+          {runtime?.state && (
+            <Badge tone={runtime.state === "ready" ? "positive" : "neutral"}>
+              {stateLabels[runtime.state] ?? runtime.state}
+              {runtime.online > 0 && ` · ${runtime.online} 人`}
+            </Badge>
+          )}
+          {readOnly && <Badge tone="warning">只读</Badge>}
         </div>
-        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex flex-wrap items-center gap-1.5">{actions}</div>
       </header>
 
-      <Tabs<Tab>
-        value={tab}
-        onChange={setTab}
-        options={readOnly ? [{ value: "files", label: "配置文件" }] : [
-          { value: "runtime", label: "运行参数" },
-          { value: "components", label: componentKind === "mods" ? "模组" : "插件", count: componentCount },
-          { value: "world", label: "世界与材质包" },
-          ...(id === "Proxy" || id === "Lobby" ? [] : [{ value: "lobby", label: "大厅菜单" } as const]),
-          { value: "files", label: "配置文件" },
-        ]}
-      />
+      <Tabs<Tab> value={activeTab} onChange={setTab} options={tabs} />
 
-      {!readOnly && tab === "runtime" && <Runtime definition={definition} update={update} switchCore={switchCore} />}
-      {!readOnly && tab === "components" && <Components draft={draft} definition={definition} onResolve={setResolver} update={update} />}
-      {!readOnly && tab === "world" && <World id={id} definition={definition} draft={draft} save={save} />}
-      {!readOnly && tab === "lobby" && <Lobby id={id} game={definition.gamevoting} update={update} />}
-      {tab === "files" && <Files id={id} definition={definition} draft={draft} save={save} canEdit={!readOnly} />}
-      {resolver && (
+      <ReadOnlyContext.Provider value={readOnly}>
+        {activeTab === "runtime" && <Runtime definition={definition} update={update} switchCore={switchCore} />}
+        {activeTab === "components" && (
+          <Components draft={draft} definition={definition} onResolve={readOnly ? undefined : setResolver} update={update} />
+        )}
+        {activeTab === "world" && <World id={id} definition={definition} draft={draft} save={save} readOnly={readOnly} />}
+        {activeTab === "lobby" && <Lobby id={id} game={definition.gamevoting} update={update} />}
+        {activeTab === "files" && <Files id={id} definition={definition} draft={draft} save={save} canEdit={!readOnly} />}
+      </ReadOnlyContext.Provider>
+      {resolver && !readOnly && (
         <ResourceResolverDialog
           loader={loader}
           gameVersion={definition.core.minecraft_version}
@@ -173,9 +192,9 @@ function Runtime({
   return (
     <div className="grid gap-5 xl:grid-cols-2">
       <Card>
-        <CardHeader title="核心与内存" description="服务端发行版、Java 运行时与堆内存分配" />
+        <CardHeader title="核心与内存" />
         <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field label="核心类型">
+          <Field label="核心">
             <Select
               className="font-mono"
               value={definition.core.kind}
@@ -183,7 +202,7 @@ function Runtime({
               onValueChange={(value) => switchCore(value as "paper" | "fabric" | "velocity", definition.core.minecraft_version)}
             />
           </Field>
-          <Field label="Minecraft 版本">
+          <Field label={definition.core.kind === "velocity" ? "Velocity 版本" : "Minecraft 版本"}>
             <Input
               className="font-mono"
               key={definition.core.minecraft_version}
@@ -198,7 +217,7 @@ function Runtime({
               }}
             />
           </Field>
-          <Field label="Java 运行时">
+          <Field label="Java">
             <Select
               className="font-mono"
               value={definition.core.java}
@@ -213,6 +232,7 @@ function Runtime({
           <Field label="核心文件">
             <Input
               className="font-mono"
+              placeholder="自动"
               value={definition.core.jar ?? ""}
               onChange={(e) =>
                 update((n) => {
@@ -236,7 +256,7 @@ function Runtime({
       </Card>
 
       <Card>
-        <CardHeader title="生命周期" description="调度器启停策略、超时阈值与每日重启计划" />
+        <CardHeader title="生命周期" />
         <div className="grid gap-3.5 sm:grid-cols-2">
           <Field label="重启延迟" hint="秒">
             <NumberInput
@@ -249,7 +269,7 @@ function Runtime({
               }
             />
           </Field>
-          <Field label="空服自动关闭" hint="秒 · 留空禁用">
+          <Field label="空服关闭" hint="秒">
             <NumberInput
               min={1}
               step={60}
@@ -274,7 +294,7 @@ function Runtime({
               }
             />
           </Field>
-          <Field label="每日重启（时）" hint="0–23 · 留空关闭">
+          <Field label="每日重启" hint="时 0–23">
             <NumberInput
               min={0}
               max={23}
@@ -289,7 +309,7 @@ function Runtime({
           </Field>
           {definition.daily_restart && (
             <>
-              <Field label="每日重启（分）" hint="0–59">
+              <Field label="每日重启" hint="分 0–59">
                 <NumberInput
                   min={0}
                   max={59}
@@ -301,7 +321,7 @@ function Runtime({
                   }
                 />
               </Field>
-              <Field label="空服宽限" hint="秒">
+              <Field label="等待空服" hint="秒">
                 <NumberInput
                   min={1}
                   step={30}
@@ -338,16 +358,19 @@ function Runtime({
 
       {definition.core.kind !== "velocity" && (
         <Card>
-          <CardHeader title="游戏参数" description="高频 server.properties 配置项" />
+          <CardHeader title="server.properties" />
           <div className="grid gap-3.5 sm:grid-cols-2">
             {highFrequency.map((key) => (
               <Field key={key} label={<code className="text-[11px]">{key}</code>}>
                 <Input
                   className="font-mono"
+                  placeholder="默认"
                   value={definition.properties?.[key] ?? ""}
                   onChange={(event) =>
                     update((next) => {
-                      (next.properties ??= {})[key] = event.target.value;
+                      const properties = (next.properties ??= {});
+                      if (event.target.value === "") delete properties[key];
+                      else properties[key] = event.target.value;
                     })
                   }
                 />
@@ -355,7 +378,7 @@ function Runtime({
             ))}
           </div>
           <div className="mt-4 border-t border-border pt-3">
-            <Collapsible title="其他 properties" meta={`${Object.keys(editableProperties).length} 项`}>
+            <Collapsible title="其他" meta={`${Object.keys(editableProperties).length}`}>
               <KeyValues
                 values={editableProperties}
                 protectedKeys={["server-port", "server-ip", ...highFrequency]}
@@ -375,10 +398,11 @@ function Runtime({
       )}
 
       <Card>
-        <CardHeader title="环境与 JVM" description="环境变量、JVM 启动标志与服务端附加参数" />
+        <CardHeader title="环境与 JVM" />
         <div className="grid gap-4">
           <div className="space-y-2">
             <span className="text-xs font-medium text-foreground/90">环境变量</span>
+            {!Object.keys(definition.environment ?? {}).length && <p className="text-xs text-muted-foreground">无</p>}
             <KeyValues
               values={definition.environment ?? {}}
               onChange={(values) =>
@@ -388,7 +412,7 @@ function Runtime({
               }
             />
           </div>
-          <Field label="JVM 参数" hint="每行一项">
+          <Field label="JVM 参数" hint="每行一个">
             <Textarea
               className="font-mono text-xs"
               rows={5}
@@ -400,7 +424,7 @@ function Runtime({
               }
             />
           </Field>
-          <Field label="服务端参数" hint="每行一项">
+          <Field label="服务端参数" hint="每行一个">
             <Textarea
               className="font-mono text-xs"
               rows={3}
@@ -427,45 +451,51 @@ function KeyValues({
   onChange: (v: Record<string, string>) => void;
   protectedKeys?: string[];
 }) {
+  const readOnly = useContext(ReadOnlyContext);
   const [key, setKey] = useState("");
   const entries = Object.entries(values);
+  const name = key.trim();
+  const canAdd = !!name && !protectedKeys.includes(name) && !Object.hasOwn(values, name);
   return (
     <div className="grid gap-2">
-      {entries.map(([name, value]) => (
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2" key={name}>
-          <code className="truncate rounded-md bg-secondary px-2.5 py-2 text-xs text-foreground" title={name}>
-            {name}
+      {entries.map(([entryName, value]) => (
+        <div className={cn("grid items-center gap-2", readOnly ? "grid-cols-2" : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]")} key={entryName}>
+          <code className="truncate rounded-md bg-secondary px-2.5 py-2 text-xs text-foreground" title={entryName}>
+            {entryName}
           </code>
-          <Input aria-label={name} className="font-mono text-xs" value={value} onChange={(e) => onChange({ ...values, [name]: e.target.value })} />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={`移除 ${name}`}
-            onClick={() => {
-              const next = { ...values };
-              delete next[name];
-              onChange(next);
-            }}
-          >
-            <TrashIcon className="size-3.5" />
-          </Button>
+          <Input aria-label={entryName} className="font-mono text-xs" value={value} onChange={(e) => onChange({ ...values, [entryName]: e.target.value })} />
+          {!readOnly && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`移除 ${entryName}`}
+              onClick={() => {
+                const next = { ...values };
+                delete next[entryName];
+                onChange(next);
+              }}
+            >
+              <TrashIcon className="size-3.5" />
+            </Button>
+          )}
         </div>
       ))}
-      <div className="flex gap-2">
-        <Input aria-label="新键" placeholder="新增键名…" className="font-mono text-xs" value={key} onChange={(event) => setKey(event.target.value)} />
-        <Button
-          variant="outline"
-          size="md"
-          disabled={!key.trim() || protectedKeys.includes(key.trim()) || Object.hasOwn(values, key.trim())}
-          onClick={() => {
-            onChange({ ...values, [key.trim()]: "" });
+      {!readOnly && (
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!canAdd) return;
+            onChange({ ...values, [name]: "" });
             setKey("");
           }}
         >
-          <PlusIcon className="size-3.5" />
-          <span>新增</span>
-        </Button>
-      </div>
+          <Input aria-label="新键名" placeholder="键名" className="font-mono text-xs" value={key} onChange={(event) => setKey(event.target.value)} />
+          <Button type="submit" variant="outline" size="md" disabled={!canAdd} aria-label="新增">
+            <PlusIcon className="size-3.5" />
+          </Button>
+        </form>
+      )}
     </div>
   );
 }
@@ -479,7 +509,7 @@ function Components({
   draft: Draft;
   definition: ServerDefinition;
   update: (fn: (next: ServerDefinition) => void) => void;
-  onResolve: (kind: "plugins" | "mods") => void;
+  onResolve?: (kind: "plugins" | "mods") => void;
 }) {
   const kind = definition.core.kind === "fabric" ? "mods" : "plugins";
   const entries = definition[kind] ?? [];
@@ -490,12 +520,13 @@ function Components({
     <Card className="min-w-0">
       <CardHeader
         title={label}
-        description={`当前共配置 ${entries.length} 个${label}，解析版本匹配 Minecraft ${definition.core.minecraft_version}`}
         action={
-          <Button variant="solid" size="sm" onClick={() => onResolve(kind)}>
-            <PlusIcon className="size-3.5" />
-            <span>添加组件</span>
-          </Button>
+          onResolve && (
+            <Button variant="solid" size="sm" onClick={() => onResolve(kind)}>
+              <PlusIcon className="size-3.5" />
+              <span>添加</span>
+            </Button>
+          )
         }
       />
       {entries.length ? (
@@ -504,10 +535,10 @@ function Components({
             <thead>
               <tr className="border-b border-border bg-muted/60 text-muted-foreground">
                 <th className="px-3.5 py-2.5 font-medium">ID</th>
-                <th className="px-3.5 py-2.5 font-medium">兼容版本</th>
+                <th className="px-3.5 py-2.5 font-medium">版本</th>
                 <th className="px-3.5 py-2.5 font-medium">来源</th>
-                <th className="px-3.5 py-2.5 font-medium">目标文件</th>
-                <th className="px-3.5 py-2.5 text-right font-medium">操作</th>
+                <th className="px-3.5 py-2.5 font-medium">文件</th>
+                {onResolve && <th className="w-px px-3.5 py-2.5" />}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -517,22 +548,28 @@ function Components({
                 return (
                   <tr key={`${entry.id}-${index}`} className="transition-colors hover:bg-accent/40">
                     <td className="px-3.5 py-2.5 font-mono font-medium text-foreground">{entry.id}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-muted-foreground">{key?.split("/")[1] ?? "—"}</td>
+                    <td className="px-3.5 py-2.5 font-mono text-muted-foreground">
+                      {key ? key.split("/")[1] : <Badge tone="danger">资源库缺失</Badge>}
+                    </td>
                     <td className="px-3.5 py-2.5 font-mono text-muted-foreground">{files.map((file) => file.source.type).join(" · ") || "—"}</td>
                     <td className="break-all px-3.5 py-2.5 font-mono text-muted-foreground">{files.map((file) => file.target).join(" · ") || "—"}</td>
-                    <td className="px-3.5 py-2.5 text-right">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() =>
-                          update((next) => {
-                            next[kind]?.splice(index, 1);
-                          })
-                        }
-                      >
-                        移除
-                      </Button>
-                    </td>
+                    {onResolve && (
+                      <td className="px-2 py-1.5 text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`移除 ${entry.id}`}
+                          title="移除"
+                          onClick={() =>
+                            update((next) => {
+                              next[kind]?.splice(index, 1);
+                            })
+                          }
+                        >
+                          <TrashIcon className="size-3.5" />
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -540,11 +577,7 @@ function Components({
           </table>
         </div>
       ) : (
-        <EmptyState
-          icon={<PackageIcon className="size-5" />}
-          title={`暂无${label}`}
-          description={`点击右上角“添加组件”从 Modrinth / Hangar / CurseForge 解析或上传私有 JAR。`}
-        />
+        <EmptyState icon={<PackageIcon className="size-5" />} title={`暂无${label}`} />
       )}
     </Card>
   );
@@ -555,11 +588,13 @@ function World({
   definition,
   draft,
   save,
+  readOnly,
 }: {
   id: string;
   definition: ServerDefinition;
   draft: Draft;
   save: (n: ServerDefinition, extra?: Record<string, string | null>) => void;
+  readOnly: boolean;
 }) {
   const packs: ResourcePacks = jsonFile(draft.files, "resourcepacks.json") ?? { schema_version: 1, packs: {} };
   const worlds: Manifest = jsonFile(draft.files, "worlds.json") ?? { schema_version: 1, artifacts: {} };
@@ -569,24 +604,28 @@ function World({
   const packReference = readPackReference(definition.properties);
   const packId = packReference && findRegisteredPack(packs.packs, packReference);
   const unregistered = !!packReference && !packId;
+  const bound = !!packReference;
 
   function bind(pack?: ResourcePack, change?: Record<string, string>) {
-    save(
-      {
-        ...definition,
-        properties: {
-          ...definition.properties,
-          "resource-pack": pack?.url ?? "",
-          "resource-pack-sha1": pack?.sha1 ?? "",
-          "resource-pack-id": pack?.uuid ?? "",
-          "require-resource-pack": pack ? definition.properties?.["require-resource-pack"] ?? "true" : "false",
-          "resource-pack-prompt": pack ? definition.properties?.["resource-pack-prompt"] ?? "" : "",
-        },
-      },
-      change,
-    );
+    const properties = { ...definition.properties };
+    if (pack) {
+      Object.assign(properties, {
+        "resource-pack": pack.url,
+        "resource-pack-sha1": pack.sha1,
+        "resource-pack-id": pack.uuid,
+        "require-resource-pack": definition.properties?.["require-resource-pack"] ?? "true",
+      });
+    } else {
+      for (const key of ["resource-pack", "resource-pack-sha1", "resource-pack-id", "require-resource-pack", "resource-pack-prompt"]) delete properties[key];
+    }
+    save({ ...definition, properties }, change);
   }
-  const properties = (key: string, value: string) => save({ ...definition, properties: { ...definition.properties, [key]: value } });
+  const setProperty = (key: string, value: string) => {
+    const properties = { ...definition.properties };
+    if (value === "") delete properties[key];
+    else properties[key] = value;
+    save({ ...definition, properties });
+  };
 
   const worldTemplateOptions = useMemo(() => {
     const keys = Object.keys(worlds.artifacts).sort();
@@ -596,17 +635,20 @@ function World({
 
   const packOptions = useMemo(() => {
     return [
-      ...(unregistered ? [{ value: "__existing", label: "现有外部链接" }] : []),
-      { value: "", label: "未绑定" },
+      ...(unregistered ? [{ value: "__existing", label: "外部链接（未登记）" }] : []),
+      { value: "", label: "无" },
       ...Object.keys(packs.packs).sort().map((key) => ({ value: key, label: key })),
     ];
   }, [packs.packs, unregistered]);
 
+  const template = world?.mode === "template" ? worlds.artifacts[world.id] : undefined;
+  const pack = packId ? packs.packs[packId] : undefined;
+
   return (
     <div className="grid gap-5 xl:grid-cols-2">
       <Card className="grid content-start gap-4">
-        <CardHeader title="世界配置" description="选择自动生成、模板回滚或持久化存档模式" className="mb-0" />
-        <Field label="世界模式">
+        <CardHeader title="世界" className="mb-0" />
+        <Field label="模式">
           <Select
             value={world?.mode ?? "generated"}
             options={worldModeOptions}
@@ -625,7 +667,7 @@ function World({
         </Field>
         {world?.mode === "template" && (
           <>
-            <Field label="地图模板">
+            <Field label="模板">
               <Select
                 className="font-mono"
                 value={world.id}
@@ -633,14 +675,19 @@ function World({
                 onValueChange={(nextId) => save({ ...definition, world: { mode: "template", id: nextId } })}
               />
             </Field>
-            {worlds.artifacts[world.id]?.files.map((file) => (
-              <div className="rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs text-muted-foreground break-all" key={file.target}>
-                {file.target} · {file.size ?? "—"} B · {file.sha256?.slice(0, 12) ?? "—"}
-              </div>
-            ))}
+            {template ? (
+              template.files.map((file) => (
+                <p className="font-mono text-xs break-all text-muted-foreground" key={file.target}>
+                  {file.target} · {formatBytes(file.size)}
+                  {file.sha256 && <span title={file.sha256}> · {file.sha256.slice(0, 12)}</span>}
+                </p>
+              ))
+            ) : (
+              <Alert tone="danger">资源库中没有模板 {world.id}，请上传</Alert>
+            )}
           </>
         )}
-        {world?.mode === "persistent" ? (
+        {world?.mode === "persistent" && (
           <>
             <Field label="存档 ID">
               <Input
@@ -649,7 +696,7 @@ function World({
                 onChange={(event) => save({ ...definition, world: { ...world, id: event.target.value } })}
               />
             </Field>
-            <Field label="维度路径" hint="每行一个目录">
+            <Field label="维度目录" hint="每行一个">
               <Textarea
                 className="font-mono text-xs"
                 rows={4}
@@ -658,7 +705,8 @@ function World({
               />
             </Field>
           </>
-        ) : (
+        )}
+        {!readOnly && world?.mode !== "persistent" && (
           <WorldDropzone
             onUpload={(file: ResourceFile) => {
               worlds.artifacts[worldId] = { files: [file], archive: file.target };
@@ -669,43 +717,49 @@ function World({
       </Card>
 
       <Card className="grid content-start gap-4">
-        <CardHeader title="材质包" description="绑定资源库材质包或直接上传新 ZIP 自动生成永久链接" className="mb-0" />
-        <Field label="绑定材质包">
+        <CardHeader title="材质包" className="mb-0" />
+        <Field label="材质包">
           <Select
             className="font-mono"
             value={unregistered ? "__existing" : packId ?? ""}
             options={packOptions}
             onValueChange={(nextKey) => {
-              if (nextKey !== "__existing") bind(packs.packs[nextKey]);
+              if (nextKey !== "__existing") bind(nextKey ? packs.packs[nextKey] : undefined);
             }}
           />
         </Field>
-        {packId && (
-          <div className="rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs text-muted-foreground break-all">
-            SHA-1 {packs.packs[packId].sha1} · {packs.packs[packId].size} B
-          </div>
+        {pack && (
+          <p className="font-mono text-xs break-all text-muted-foreground">
+            <span title={pack.sha1}>SHA-1 {pack.sha1.slice(0, 12)}</span> · {formatBytes(pack.size)}
+          </p>
         )}
-        <SwitchRow
-          label="强制下载材质包"
-          description="玩家拒绝下载时将无法进入该子服"
-          checked={definition.properties?.["require-resource-pack"] === "true"}
-          onCheckedChange={(checked) => properties("require-resource-pack", String(checked))}
-        />
-        <Field label="下载提示文本">
-          <Input
-            placeholder="可选，进入子服时向玩家显示的提示"
-            value={definition.properties?.["resource-pack-prompt"] ?? ""}
-            onChange={(event) => properties("resource-pack-prompt", event.target.value)}
+        {bound && (
+          <>
+            <SwitchRow
+              label="强制使用"
+              description="拒绝下载的玩家无法进入"
+              checked={definition.properties?.["require-resource-pack"] === "true"}
+              onCheckedChange={(checked) => setProperty("require-resource-pack", String(checked))}
+            />
+            <Field label="提示文本">
+              <Input
+                placeholder="可选"
+                value={definition.properties?.["resource-pack-prompt"] ?? ""}
+                onChange={(event) => setProperty("resource-pack-prompt", event.target.value)}
+              />
+            </Field>
+          </>
+        )}
+        {!readOnly && (
+          <PackDropzone
+            packId={id}
+            previous={packs.packs[id]}
+            onUpload={(next) => {
+              packs.packs[id] = next;
+              bind(next, { "resourcepacks.json": jsonText(packs) });
+            }}
           />
-        </Field>
-        <PackDropzone
-          packId={id}
-          previous={packs.packs[id]}
-          onUpload={(pack) => {
-            packs.packs[id] = pack;
-            bind(pack, { "resourcepacks.json": jsonText(packs) });
-          }}
-        />
+        )}
       </Card>
     </div>
   );
@@ -722,8 +776,7 @@ function Lobby({
 }) {
   const enabledSwitch = (
     <SwitchRow
-      label="启用大厅菜单"
-      description="在大厅 GameVoting 选单中展示此小游戏"
+      label="在大厅菜单中显示"
       checked={!!game}
       onCheckedChange={(checked) =>
         update((next) => {
@@ -742,65 +795,109 @@ function Lobby({
 
   const numbers = [
     ["order", "排序", 0],
-    ["custom_model_data", "自定义模型", 0],
+    ["custom_model_data", "CustomModelData", 0],
     ["min_players", "最少人数", 1],
     ["max_players", "最多人数", 50],
-    ["solo_max_players", "单人人数上限", 1],
+  ] as const;
+  const soloNumbers = [
+    ["solo_max_players", "单局人数上限", 1],
     ["solo_retention_days", "存档保留（天）", 30],
   ] as const;
+  const playerWorld = game.solo_mode === "player_world";
 
   return (
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
       <Card className="grid gap-4">
         {enabledSwitch}
         <div className="grid gap-3.5 sm:grid-cols-2">
           <Field label="游戏 ID">
             <Input className="font-mono" value={game.id} onChange={(event) => set("id", event.target.value)} />
           </Field>
-          <Field label="展示名称">
+          <Field label="名称">
             <Input value={game.name} onChange={(event) => set("name", event.target.value)} />
           </Field>
           <Field label="图标物品">
             <Input className="font-mono" value={game.material} onChange={(event) => set("material", event.target.value.toUpperCase())} />
           </Field>
+          {numbers.slice(0, 2).map(([key, label, initial]) => (
+            <Field key={key} label={label}>
+              <NumberInput min={0} value={game[key] ?? initial} onChange={(value) => set(key, Number(value || initial))} />
+            </Field>
+          ))}
           {(["min_version", "max_version"] as const).map((key) => (
-            <Field key={key} label={key === "min_version" ? "最低兼容版本" : "最高兼容版本"}>
+            <Field key={key} label={key === "min_version" ? "最低客户端版本" : "最高客户端版本"}>
               <Input className="font-mono" placeholder="不限" value={game[key] ?? ""} onChange={(event) => set(key, event.target.value || null)} />
             </Field>
           ))}
-          {numbers.map(([key, label, initial]) => (
+          {numbers.slice(2).map(([key, label, initial]) => (
             <Field key={key} label={label}>
-              <NumberInput
-                min={initial === 0 ? 0 : 1}
-                value={game[key] ?? initial}
-                onChange={(value) => set(key, Number(value || initial))}
-              />
+              <NumberInput min={1} value={game[key] ?? initial} onChange={(value) => set(key, Number(value || initial))} />
             </Field>
           ))}
-          <SwitchRow label="参与投票" checked={game.voting ?? !game.solo} onCheckedChange={(checked) => set("voting", checked)} />
-          <SwitchRow label="单人模式" checked={game.solo ?? false} onCheckedChange={(checked) => set("solo", checked)} />
-          <Field label="单人存档模式">
-            <Select
-              value={game.solo_mode ?? "shared"}
-              options={soloModeOptions}
-              onValueChange={(value) => set("solo_mode", value as GameVoting["solo_mode"])}
-            />
-          </Field>
-          <Field label="单人启动策略">
-            <Select
-              value={game.solo_startup ?? "on_demand"}
-              options={soloStartupOptions}
-              onValueChange={(value) => set("solo_startup", value as GameVoting["solo_startup"])}
-            />
-          </Field>
+          <SwitchRow
+            label="参与投票"
+            checked={game.voting ?? !game.solo}
+            disabled={playerWorld}
+            onCheckedChange={(checked) => set("voting", checked)}
+          />
+          <SwitchRow
+            label="单人模式"
+            checked={game.solo ?? false}
+            onCheckedChange={(checked) =>
+              update((next) => {
+                const target = next.gamevoting;
+                if (!target) return;
+                target.solo = checked;
+                if (!checked) {
+                  delete target.solo_mode;
+                  delete target.solo_startup;
+                  delete target.solo_max_players;
+                  delete target.solo_retention_days;
+                }
+              })
+            }
+          />
+          {game.solo && (
+            <>
+              <Field label="存档">
+                <Select
+                  value={game.solo_mode ?? "shared"}
+                  options={soloModeOptions}
+                  onValueChange={(value) =>
+                    update((next) => {
+                      const target = next.gamevoting;
+                      if (!target) return;
+                      target.solo_mode = value as GameVoting["solo_mode"];
+                      if (value === "player_world") {
+                        target.voting = false;
+                        target.solo_startup = "on_demand";
+                      }
+                    })
+                  }
+                />
+              </Field>
+              <Field label="启动">
+                <Select
+                  value={game.solo_startup ?? "on_demand"}
+                  options={playerWorld ? soloStartupOptions.filter((item) => item.value === "on_demand") : soloStartupOptions}
+                  onValueChange={(value) => set("solo_startup", value as GameVoting["solo_startup"])}
+                />
+              </Field>
+              {soloNumbers.map(([key, label, initial]) => (
+                <Field key={key} label={label}>
+                  <NumberInput min={1} value={game[key] ?? initial} onChange={(value) => set(key, Number(value || initial))} />
+                </Field>
+              ))}
+            </>
+          )}
         </div>
         <Field label="命令别名" hint="每行一个">
           <Textarea className="font-mono text-xs" rows={2} value={lines(game.aliases)} onChange={(event) => set("aliases", fromLines(event.target.value))} />
         </Field>
-        <Field label="游戏介绍" hint="支持 Minecraft 颜色代码">
+        <Field label="介绍" hint="支持 &amp; 颜色代码">
           <Textarea rows={3} value={lines(game.description)} onChange={(event) => set("description", fromLines(event.target.value))} />
         </Field>
-        <Field label="规则说明" hint="每行一条">
+        <Field label="规则" hint="每行一条">
           <Textarea rows={3} value={lines(game.rules)} onChange={(event) => set("rules", fromLines(event.target.value))} />
         </Field>
       </Card>
@@ -826,8 +923,9 @@ function Files({
   canEdit: boolean;
 }) {
   const paths = useMemo(() => {
-    const all = [...new Set([...Object.keys(draft.snapshot.attachments), ...Object.keys(draft.files)])]
-      .filter((path) => draft.changes[path] !== null);
+    const all = [...new Set([...Object.keys(draft.snapshot.attachments), ...Object.keys(draft.files)])].filter(
+      (path) => draft.changes[path] !== null,
+    );
     return (definition.files ?? []).map((layer) => {
       const prefix = `files/${layer.source}`;
       const target = layer.target && layer.target !== "." ? layer.target + "/" : "";
@@ -848,26 +946,34 @@ function Files({
   const [layer, setLayer] = useState(definition.files?.[0]?.source ?? id);
   const [name, setName] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [loadedPath, setLoadedPath] = useState("");
 
   const entry = paths.flatMap((group) => group.entries).find((file) => file.path === selected);
   const included = !!entry && (definition.render_files ?? []).includes(entry.target);
   const textFile = !!entry && (draft.snapshot.attachments[entry.path]?.editable ?? Object.hasOwn(draft.files, entry.path));
-  const newPath = `files/${layer}/${name.trim()}`;
-  const canAdd = canEdit && name.trim() && editablePath(newPath) && !Object.hasOwn(draft.files, newPath) && !draft.snapshot.attachments[newPath];
+  const newPath = `files/${layer}/${name.trim().replace(/^\/+/, "")}`;
+  const duplicate = Object.hasOwn(draft.files, newPath) || (!!draft.snapshot.attachments[newPath] && draft.changes[newPath] !== null);
+  const canAdd = canEdit && !!name.trim() && editablePath(newPath) && !duplicate;
 
   const layerOptions = paths.length ? paths.map(({ layer: item }) => ({ value: item.source, label: item.source })) : [{ value: id, label: id }];
 
+  function addFile() {
+    if (!canAdd) return;
+    const files = definition.files ?? [];
+    if (files.length) draft.patch({ [newPath]: "" });
+    else save({ ...definition, files: [{ source: layer, target: "." }] }, { [newPath]: "" });
+    setSelected(newPath);
+    setName("");
+  }
+
   return (
-    <div className="grid min-w-0 gap-5 xl:grid-cols-[264px_minmax(0,1fr)]">
-      <Card className="flex min-w-0 flex-col gap-4">
-        <CardHeader title="文件树" description="配置层与覆盖文件" className="mb-0" />
-        <div className="max-h-96 space-y-2 overflow-auto">
+    <div className="grid min-w-0 gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
+      <Card className="flex min-w-0 flex-col gap-4 p-3">
+        <div className="max-h-[28rem] space-y-1 overflow-auto">
           {paths.length > 0 ? (
             paths.map(({ layer: group, entries }, index) => (
               <Collapsible
                 key={index}
-                defaultOpen={index === 0}
+                defaultOpen
                 title={
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs">
                     <FolderIcon className="size-3.5 text-muted-foreground" />
@@ -879,23 +985,25 @@ function Files({
                 <div className="space-y-0.5 pl-2">
                   {entries.map((file) => {
                     const active = file.path === selected;
+                    const changed = Object.hasOwn(draft.changes, file.path);
                     return (
                       <button
                         type="button"
                         key={file.path}
                         aria-current={active ? "true" : undefined}
+                        title={file.target}
                         onClick={() => {
                           setSelected(file.path);
-                          setLoadedPath(!draft.snapshot.attachments[file.path] && typeof draft.changes[file.path] === "string" ? file.path : "");
                           setConfirm(false);
                         }}
                         className={cn(
-                          "flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left font-mono text-xs break-all transition-colors",
-                          active ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                          "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors",
+                          active ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
                         )}
                       >
                         <FileCodeIcon className="size-3.5 shrink-0" />
-                        <span className="truncate">{file.relative}</span>
+                        <span className="min-w-0 flex-1 truncate">{file.relative}</span>
+                        {changed && <span className="shrink-0 text-[10px]">●</span>}
                       </button>
                     );
                   })}
@@ -903,34 +1011,34 @@ function Files({
               </Collapsible>
             ))
           ) : (
-            <p className="text-xs text-muted-foreground">暂无配置层文件</p>
+            <p className="px-2 py-3 text-xs text-muted-foreground">无文件</p>
           )}
         </div>
 
         {canEdit && (
-          <div className="grid gap-2.5 border-t border-border pt-4">
-            <Field label="目标配置层">
-              <Select className="font-mono text-xs" value={layer} options={layerOptions} onValueChange={setLayer} />
-            </Field>
-            <Field label="新增文件路径">
-              <Input className="font-mono text-xs" placeholder="plugins/config.yml" value={name} onChange={(event) => setName(event.target.value)} />
-            </Field>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!canAdd}
-              onClick={() => {
-                const files = definition.files ?? [];
-                if (files.length) draft.patch({ [newPath]: "" });
-                else save({ ...definition, files: [{ source: layer, target: "." }] }, { [newPath]: "" });
-                setSelected(newPath);
-                setName("");
-              }}
-            >
-              <PlusIcon className="size-3.5" />
-              <span>新增文件</span>
-            </Button>
-          </div>
+          <form
+            className="grid gap-2 border-t border-border pt-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              addFile();
+            }}
+          >
+            {layerOptions.length > 1 && (
+              <Select aria-label="配置层" className="font-mono text-xs" value={layer} options={layerOptions} onValueChange={setLayer} />
+            )}
+            <div className="flex gap-2">
+              <Input
+                aria-label="新文件路径"
+                className="font-mono text-xs"
+                placeholder={`${layerOptions.length > 1 ? "" : layer + "/"}plugins/config.yml`}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+              <Button type="submit" variant="outline" size="md" disabled={!canAdd} aria-label="新增文件" title={duplicate ? "文件已存在" : "新增文件"}>
+                <PlusIcon className="size-3.5" />
+              </Button>
+            </div>
+          </form>
         )}
       </Card>
 
@@ -938,13 +1046,10 @@ function Files({
         {entry ? (
           <>
             <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <FileCodeIcon className="size-4 shrink-0 text-muted-foreground" />
-                <code className="break-all text-xs font-medium text-foreground">{entry.target}</code>
-              </div>
-              {canEdit && textFile && loadedPath === entry.path && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <code className="min-w-0 break-all text-xs font-medium text-foreground">{entry.target}</code>
+              {canEdit && textFile && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground" title="渲染 ${变量} 模板">
                     <Switch
                       checked={included}
                       onCheckedChange={(checked) => {
@@ -955,124 +1060,98 @@ function Files({
                         });
                       }}
                     />
-                    <span>渲染模板变量</span>
+                    <span>模板</span>
                   </label>
-                  <Button variant="outline" size="xs" onClick={() => setConfirm(!confirm)}>
-                    {confirm ? "取消" : "删除"}
-                  </Button>
-                  {confirm && (
-                    <Button
-                      variant="destructive"
-                      size="xs"
-                      onClick={() => {
-                        save({ ...definition, render_files: definition.render_files?.filter((item) => item !== entry.target) }, { [entry.path]: null });
-                        setSelected("");
-                        setConfirm(false);
-                      }}
-                    >
-                      确认删除
+                  {confirm ? (
+                    <>
+                      <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>
+                        取消
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="xs"
+                        onClick={() => {
+                          save(
+                            { ...definition, render_files: definition.render_files?.filter((item) => item !== entry.target) },
+                            { [entry.path]: null },
+                          );
+                          setSelected("");
+                          setConfirm(false);
+                        }}
+                      >
+                        确认删除
+                      </Button>
+                    </>
+                  ) : (
+                    <Button variant="ghost" size="icon" aria-label="删除文件" title="删除文件" onClick={() => setConfirm(true)}>
+                      <TrashIcon className="size-3.5" />
                     </Button>
                   )}
                 </div>
               )}
             </header>
             {textFile ? (
-              <SelectedFile
-                key={entry.path}
-                draft={draft}
-                path={entry.path}
-                rendered={included}
-                canEdit={canEdit}
-                onLoaded={setLoadedPath}
-              />
+              <SelectedFile key={entry.path} draft={draft} path={entry.path} rendered={included} canEdit={canEdit} />
             ) : (
-              <Alert tone="neutral">此文件为只读二进制或受保护配置，无法在线打开。</Alert>
+              <Alert tone="neutral">二进制或过大的文件无法在线查看</Alert>
             )}
           </>
         ) : (
-          <EmptyState icon={<FileCodeIcon className="size-5" />} title="未选择文件" description="从左侧文件树中选择一个配置文件以查看或编辑内容。" />
+          <EmptyState icon={<FileCodeIcon className="size-5" />} title="选择一个文件" />
         )}
       </Card>
     </div>
   );
 }
 
-function SelectedFile({
-  draft,
-  path,
-  rendered,
-  canEdit,
-  onLoaded,
-}: {
-  draft: Draft;
-  path: string;
-  rendered: boolean;
-  canEdit: boolean;
-  onLoaded: (path: string) => void;
-}) {
+function SelectedFile({ draft, path, rendered, canEdit }: { draft: Draft; path: string; rendered: boolean; canEdit: boolean }) {
   const changed = draft.changes[path];
   const immediate = typeof changed === "string" ? changed : draft.snapshot.files[path];
   const [text, setText] = useState<string | undefined>(immediate);
   const [error, setError] = useState("");
   const [generation, setGeneration] = useState(0);
-  const latest = useRef(immediate ?? "");
-  const needsBase = !!draft.snapshot.attachments[path];
-  const [baseLoaded, setBaseLoaded] = useState(!needsBase);
-  const loadingBase = useRef(false);
 
   useEffect(() => {
-    if (immediate !== undefined) {
-      if (!needsBase) onLoaded(path);
-      return;
-    }
+    // 已有草稿内容时也预取基准，用于判断改动是否已还原。
+    if (!draft.snapshot.attachments[path] && immediate !== undefined) return;
     const controller = new AbortController();
     setError("");
-    void draft.baseText(path, controller.signal).then((value) => {
-      if (!controller.signal.aborted) {
-        setText(value);
-        setBaseLoaded(true);
-        onLoaded(path);
-      }
-    }).catch((cause) => {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "请求失败");
-    });
+    void draft
+      .baseText(path, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted && immediate === undefined) setText(value);
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted && immediate === undefined) setError(cause instanceof Error ? cause.message : "请求失败");
+      });
     return () => controller.abort();
-  }, [draft, generation, immediate, needsBase, onLoaded, path]);
+    // 仅在切换文件或重试时重新加载
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, generation]);
 
-  const current = text;
-  if (current === undefined) {
-    return (
+  if (text === undefined) {
+    return error ? (
       <div className="grid justify-items-start gap-2">
-        {error && <Alert tone="danger">{error}</Alert>}
-        <Button variant="outline" size="sm" disabled={!error} onClick={() => setGeneration((value) => value + 1)}>
-          {error ? "重试" : "加载中…"}
+        <Alert tone="danger">{error}</Alert>
+        <Button variant="outline" size="sm" onClick={() => setGeneration((value) => value + 1)}>
+          重试
         </Button>
+      </div>
+    ) : (
+      <div role="status" className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+        <LoaderIcon className="size-3.5" />
       </div>
     );
   }
   return (
     <CodeEditor
       path={path}
-      text={current}
+      text={text}
       rendered={rendered}
       readOnly={!canEdit}
       onChange={(value) => {
         setText(value);
-        latest.current = value;
-        if (baseLoaded) {
-          draft.patch({ [path]: value });
-          return;
-        }
-        if (loadingBase.current) return;
-        loadingBase.current = true;
-        void draft.baseText(path).then(() => {
-          setBaseLoaded(true);
-          onLoaded(path);
-          draft.patch({ [path]: latest.current });
-        }).catch((cause) => {
-          loadingBase.current = false;
-          setError(cause instanceof Error ? cause.message : "请求失败");
-        });
+        draft.patch({ [path]: value });
       }}
     />
   );
