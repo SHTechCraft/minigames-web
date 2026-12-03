@@ -167,4 +167,35 @@ DO $$ BEGIN
   END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
+DO $$ DECLARE configs jsonb; item jsonb; restored jsonb; runtime jsonb; id uuid:='88888888-8888-4888-8888-888888888888';
+BEGIN
+  SELECT w.configs INTO configs FROM release.workspace_current() AS w;
+  item:='{"target":"fabric-api.jar","source":{"type":"file","path":"depend/fabric-api.jar"},"origin":{"type":"modrinth","project":"fabric-api","version":"project-version","filename":"fabric-api.jar"}}';
+  configs:=jsonb_set(configs,'{mods.json,artifacts}',jsonb_build_object('fabric-api/26.2',jsonb_build_object('files',jsonb_build_array(item))));
+  PERFORM release.store_revision(id,configs,jsonb_build_object('depend/fabric-api.jar',
+    jsonb_build_object('sha256',repeat('a',64),'size',17,'object_key','cas/sha256/aa/'||repeat('a',64)||'.jar')),'fixture:origin');
+  restored:=release.revision_configs(id)#>'{mods.json,artifacts,fabric-api/26.2,files,0}';
+  runtime:=release.runtime_configs(id)#>'{mods.json,artifacts,fabric-api/26.2,files,0}';
+  IF restored IS DISTINCT FROM item OR runtime IS DISTINCT FROM item-'origin' THEN
+    RAISE EXCEPTION 'artifact origin did not round-trip separately from the runtime delivery source';
+  END IF;
+END $$;
+DO $$ DECLARE configs jsonb; doc jsonb; item jsonb; id uuid:='99999999-9999-4999-8999-999999999999';
+BEGIN
+  SELECT w.configs INTO configs FROM release.workspace_current() AS w;
+  item:=jsonb_build_object('target','fabric-api.jar','sha256',repeat('a',64),'source',
+    '{"type":"modrinth","project":"Abc12345","version":"Def12345","filename":"fabric-api.jar"}'::jsonb);
+  doc:=jsonb_set(configs,'{mods.json,artifacts}',jsonb_build_object('fabric-api/26.2',jsonb_build_object('files',jsonb_build_array(item))));
+  PERFORM release.store_revision(id,doc,'{}','fixture:modrinth');
+  IF release.runtime_configs(id)#>'{mods.json,artifacts,fabric-api/26.2,files,0}' IS DISTINCT FROM item
+     OR release.revision_objects(id) IS DISTINCT FROM '{}'::jsonb THEN
+    RAISE EXCEPTION 'direct Modrinth file did not round-trip without OSS';
+  END IF;
+  BEGIN
+    PERFORM release.assert_revision(doc#-'{mods.json,artifacts,fabric-api/26.2,files,0,sha256}','{}');
+    RAISE EXCEPTION 'unsigned Modrinth file was accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'invalid pinned Modrinth source' THEN RAISE; END IF;
+  END;
+END $$;
 ROLLBACK;

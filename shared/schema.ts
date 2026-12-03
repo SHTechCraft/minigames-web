@@ -68,8 +68,9 @@ const sourceSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("curseforge"), project_id: uint, file_id: uint }).strict(),
   z.object({ type: z.literal("spigot"), resource_id: uint, version_id: uint }).strict(),
 ]);
+const resourceOriginSchema = z.union([sourceSchema, z.strictObject({ type: z.literal("hangar"), project: z.string().min(1), version: z.string().min(1).max(300) })]);
 const latestSources = ["spigot_latest", "curseforge_latest", "modrinth_latest", "paper", "fabric"];
-export const resourceFileSchema = z.object({ target: safePath, sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), sha512: nullableOptional(z.string().regex(/^[0-9a-f]{128}$/)), size: uint.optional(), source: sourceSchema }).strict().superRefine((file, context) => {
+export const resourceFileSchema = z.object({ target: safePath, sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), sha512: nullableOptional(z.string().regex(/^[0-9a-f]{128}$/)), size: uint.optional(), source: sourceSchema, origin: resourceOriginSchema.optional() }).strict().superRefine((file, context) => {
   if (!latestSources.includes(file.source.type) && file.source.type !== "file" && !file.sha256) context.addIssue({ code: "custom", message: "fixed resource requires SHA-256" });
   if (file.source.type === "oss" && file.sha256) {
     const key = file.source.key, digest = file.sha256;

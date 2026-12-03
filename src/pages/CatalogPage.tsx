@@ -237,7 +237,8 @@ function ResourceSources({ resource }: { resource: CatalogResource }) {
   }
   return (
     <ul className="space-y-1.5 text-xs">
-      {resource.files.map(({ target, source }) => {
+      {resource.files.map(({ target, source: delivery, origin: upstream }) => {
+        const source = upstream ?? delivery;
         const origin =
           "url" in source
             ? source.url
@@ -256,7 +257,7 @@ function ResourceSources({ resource }: { resource: CatalogResource }) {
           <li key={target} className="break-all font-mono">
             <span className="text-foreground">{target}</span>
             <span className="block text-[11px] text-muted-foreground">
-              {source.type}
+              {source.type === "file" && !upstream ? "发布快照 · 原来源未记录" : source.type.replace(/_latest$/, "")}
               {origin ? ` · ${origin}` : ""}
             </span>
           </li>

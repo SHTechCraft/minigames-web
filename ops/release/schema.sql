@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS release.download_requests (
 
 CREATE OR REPLACE FUNCTION release.assert_revision(p_configs jsonb, p_objects jsonb) RETURNS void
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $$
-DECLARE k text; v jsonb; src jsonb;
+DECLARE k text; v jsonb; src jsonb; artifact jsonb;
 BEGIN
   IF jsonb_typeof(p_configs) IS DISTINCT FROM 'object' OR jsonb_typeof(p_objects) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'configs and objects must be objects'; END IF;
   FOREACH k IN ARRAY ARRAY['cores.json','mods.json','plugins.json','worlds.json','servers/Proxy.json','servers/Lobby.json'] LOOP
@@ -121,13 +121,21 @@ BEGIN
     IF jsonb_typeof(p_configs->k->'artifacts') IS DISTINCT FROM 'object' OR p_configs->k->>'schema_version' IS DISTINCT FROM '1' THEN
       RAISE EXCEPTION 'invalid manifest %', k;
     END IF;
-    FOR src IN
-      SELECT file->'source'
+    FOR artifact IN
+      SELECT file
       FROM jsonb_each(p_configs->k->'artifacts') AS bundle(id, body)
       CROSS JOIN LATERAL jsonb_array_elements(body->'files') AS entry(file)
     LOOP
-      IF jsonb_typeof(src) IS DISTINCT FROM 'object' OR (src->>'type') IS DISTINCT FROM 'file'
-         OR coalesce(src->>'path', '') !~ '^depend/' OR NOT p_objects ? (src->>'path') THEN
+      src:=artifact->'source';
+      IF src->>'type'='modrinth' AND k='mods.json' THEN
+        IF jsonb_typeof(artifact->'sha256') IS DISTINCT FROM 'string' OR artifact->>'sha256' !~ '^[0-9a-f]{64}$'
+           OR coalesce(src->>'project','') !~ '^[A-Za-z0-9]{8}$' OR coalesce(src->>'version','') !~ '^[A-Za-z0-9]{8}$'
+           OR coalesce(src->>'filename','') !~* '^[^/[:cntrl:]]+[.]jar$' OR char_length(src->>'filename')>255 OR strpos(src->>'filename',chr(92))>0
+           OR (SELECT array_agg(key ORDER BY key) FROM jsonb_object_keys(src) key) IS DISTINCT FROM ARRAY['filename','project','type','version'] THEN
+          RAISE EXCEPTION 'invalid pinned Modrinth source';
+        END IF;
+      ELSIF jsonb_typeof(src) IS DISTINCT FROM 'object' OR (src->>'type') IS DISTINCT FROM 'file'
+          OR coalesce(src->>'path', '') !~ '^depend/' OR NOT p_objects ? (src->>'path') THEN
         RAISE EXCEPTION 'invalid source in %', k;
       END IF;
     END LOOP;

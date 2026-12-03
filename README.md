@@ -67,15 +67,27 @@ MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小
 
 ### 生产发布
 
-PostgreSQL 保存不可变候选、审批记录和已批准目标；签名进程把短时链接写回数据库，Scheduler 按链接从 OSS 直下。没有测试服、额外端口或 Dev 审批前置。
+PostgreSQL 保存不可变候选、审批记录和已批准目标。Scheduler 通过 Web 机器接口读取已批准发布；Web 为当前发布缺失的 CAS 对象签发临时 OSS 链接，Scheduler 校验完整性后直下。材质包仍用 s3-signer。没有测试服或 Dev 审批前置。
 
 子服核心、JVM 内存和属性，以及核心、插件、模组、地图和材质包清单，分别存入 PostgreSQL 关系表。升级事务逐个版本验证还原出的配置与旧数据一致，才移除旧 JSONB 快照列。配置文件正文仍在 OSS，打开文件或审阅单个差异时才下载。Web 和 Scheduler 的读取接口保持兼容。
 
-1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。分别为 `minigames_release_prod`（游戏机）、`minigames_release_signer`、`minigames_release_viewer`、`minigames_release_submitter` 和 `minigames_release_approver` 设置独立的凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
-2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。独立运行 `pnpm start:release-signer`（也可用相同镜像运行 `node worker/release-signer-node.ts`），使用 `MINIGAMES_RELEASE_SIGNER_DB_URL` 或 `_FILE`，以及仅能下载 CAS 对象的凭据。连接串文件权限为 `0600`。
+公开 Modrinth 模组保存固定的上游项目、版本、文件和 SHA-256，Scheduler 直接下载校验，不上传 OSS。私有 JAR、地图和配置文件仍走 OSS。历史镜像只在确认对应上游文件的 SHA-256 相同后迁移；过去的版本不改动。
+
+1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。为 Web 的读取、提交、审批角色设置独立凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
+2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。设置至少 32 字符的 `SCHEDULER_API_KEY`、游戏宿主机上可用的 `SCHEDULER_POSTGRES_URL`（例如现有 SSH 隧道回环端口，数据库名 `postgres`，`sslmode=disable`）以及 `OSS_CAS_*`。新版不需要独立签名进程或给 Scheduler 配置发布库连接；`start:release-signer` 仅供仍直连 PostgreSQL 的旧宿主机。
 3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
 4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。Web 默认末位加一，也可选中位或首位加一，较低位归零。提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
-5. 按游戏仓文档启用 `MINIGAMES_RELEASE_DB_URL` 或 `_FILE`。游戏内 `/network update`、或（已连接 Host Agent 时）Web 的「触发生产服更新」均只应用 PostgreSQL 中已批准的 UUID。不要在批准首个目标之前停掉旧配置。
+5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY_FILE`（`0600`，内容和 `SCHEDULER_API_KEY` 相同）。首次 `minigames-start` 拉取已批准版本，无需游戏仓脚本。游戏内 `/network update` 与已连接 Host Agent 的更新入口仍只应用已批准版本，等待空服后切换。
+
+资源库分别保存上游来源和发布用的 OSS 快照地址。旧快照未记录来源时，使用迁移前的原始清单生成只修改来源的草稿；不会重新上传或替换任何 JAR：
+
+```sh
+node ops/release/recover-resource-origins.mjs <已批准UUID> configs.json <迁移前清单目录> > origins-draft.json
+```
+
+该文件是 `/api/changes` 的提交请求体，仍需正常审批；脚本本身不连接生产数据库。已知哈希不一致或无法对应的条目不会回填。
+
+已有的公开 Modrinth 镜像可用 `node ops/release/recover-direct-modrinth.mjs configs.json origins-draft.json > direct-modrinth-draft.json` 生成直连草稿。工具仅下载并校验候选公开文件，不写数据库或 OSS；未匹配到相同 SHA-256 的旧镜像不会切换。旧版导出工具的 `--upload` 不会上传可识别的 Modrinth 镜像。
 
 ### Docker
 

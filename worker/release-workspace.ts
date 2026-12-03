@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HTTPException } from "hono/http-exception";
 import { editablePath, manifestKinds, manifestSchema, serverSchema, validateSnapshot } from "../shared/schema.ts";
-import type { ServerDefinition } from "../shared/schema.ts";
+import type { ResourceFile, ServerDefinition } from "../shared/schema.ts";
 import type { ReleaseBump } from "../shared/release-version.ts";
 import { releaseClient, type ReleaseViewerEnv } from "./release-db.ts";
 import { getCasText, putCasJar, putCasText, requireCasObject, type OssUploadEnv } from "./oss-upload.ts";
@@ -117,16 +117,56 @@ export async function workspaceChangeFile(env: Env, id: string, path: string) {
   return { before: oldText, after: newText };
 }
 
-async function normalizeManifests(env: Env, files: Record<string, string>, objects: Record<string, ObjectMeta>) {
+function directModrinth(source: ResourceFile["source"]) {
+  if (source.type === "modrinth") return source;
+  if (source.type !== "url") return undefined;
+  const url = new URL(source.url);
+  if (url.hostname !== "cdn.modrinth.com") return undefined;
+  const path = /^\/data\/([A-Za-z0-9]{8})\/versions\/([A-Za-z0-9]{8})\/([^/]+)$/.exec(url.pathname);
+  let filename;
+  try { filename = path && decodeURIComponent(path[3]); } catch { /* Invalid percent encoding. */ }
+  if (!path || !filename || url.port || url.search || url.hash || /[/\\\p{Cc}]/u.test(filename) || !/\.jar$/i.test(filename)) {
+    throw new HTTPException(400, { message: "Modrinth 下载地址必须指向固定版本的 JAR" });
+  }
+  return { type: "modrinth" as const, project: path[1], version: path[2], filename };
+}
+
+async function normalizeManifests(env: Env, files: Record<string, string>, objects: Record<string, ObjectMeta>, previousMods: unknown) {
+  const oldMods = manifestSchema.parse(previousMods).artifacts;
+  const referenced = new Set<string>(), retired = new Set<string>();
   for (const kind of manifestKinds) {
     const path = `${kind}.json`, manifest = manifestSchema.parse(JSON.parse(files[path]));
     let changed = false;
-    for (const bundle of Object.values(manifest.artifacts)) for (const file of bundle.files) {
+    for (const [key, bundle] of Object.entries(manifest.artifacts)) for (const file of bundle.files) {
       let { source, sha256, size } = file;
       if (source.type === "file") {
         const meta = objects[source.path];
         if (!meta || (sha256 !== undefined && sha256 !== meta.sha256) || (size !== undefined && size !== meta.size)) throw new HTTPException(400, { message: `${path}: 文件对象或校验值不匹配：${source.path}` });
+        referenced.add(source.path);
         continue;
+      }
+      if (kind === "mods") {
+        if (source.type === "modrinth_latest") {
+          if (source.loader !== "fabric") throw new HTTPException(400, { message: "模组只支持 Fabric" });
+          const url = `https://modrinth.com/mod/${encodeURIComponent(source.project)}`;
+          const { resource } = await resolveResource({ url, loader: "fabric", gameVersion: source.game_version, mode: "locked" }, env);
+          const pinned = resource?.origin;
+          if (pinned?.type !== "modrinth" || !resource?.sha256) throw new HTTPException(400, { message: "无法锁定 Modrinth 模组版本" });
+          Object.assign(file, { origin: source, sha256: resource.sha256, sha512: resource.sha512, size: resource.size });
+          source = pinned;
+          changed = true;
+        }
+        const pinned = directModrinth(source);
+        if (pinned) {
+          if (!file.sha256 || !/^[A-Za-z0-9]{8}$/.test(pinned.project) || !/^[A-Za-z0-9]{8}$/.test(pinned.version)
+              || pinned.filename.length > 255 || !/\.jar$/i.test(pinned.filename) || /[/\\\p{Cc}]/u.test(pinned.filename)) {
+            throw new HTTPException(400, { message: "Modrinth 模组必须锁定项目、版本、文件与 SHA-256" });
+          }
+          if (file.source !== pinned) { file.source = pinned; changed = true; }
+          const previous = Object.hasOwn(oldMods, key) && oldMods[key].files.find(({ target }) => target === file.target);
+          if (previous && previous.source.type === "file") retired.add(previous.source.path);
+          continue;
+        }
       }
       if (source.type === "paper" || source.type === "fabric") {
         const loader = source.type === "fabric" ? "fabric" : source.project === "velocity" ? "velocity" : "paper";
@@ -147,10 +187,12 @@ async function normalizeManifests(env: Env, files: Record<string, string>, objec
       if (size === undefined) throw new HTTPException(400, { message: `${path}: 缺少资源大小` });
       const objectPath = `depend/${sha256}/${objectKey.split("/").at(-1)}`;
       objects[objectPath] = { sha256, size, object_key: objectKey };
-      Object.assign(file, { source: { type: "file", path: objectPath }, sha256, size }); changed = true;
+      referenced.add(objectPath);
+      Object.assign(file, { origin: file.origin ?? file.source, source: { type: "file", path: objectPath }, sha256, size }); changed = true;
     }
     if (changed) files[path] = `${JSON.stringify(manifest, null, 2)}\n`;
   }
+  for (const path of retired) if (!referenced.has(path)) delete objects[path];
 }
 
 async function storeRevision(env: Env, base: string, title: string, actor: string, configs: Record<string, unknown>, objects: Record<string, ObjectMeta>) {
@@ -212,7 +254,7 @@ export async function submitWorkspaceChange(env: Env, input: ChangeInput, actor:
   await loadAffectedTemplates(env, base, files, objects);
   const errors = validateSnapshot(files, Object.keys(objects).filter((path) => !(path in files)));
   if (errors.length) throw new HTTPException(400, { message: errors.join("\n") });
-  await normalizeManifests(env, files, objects);
+  await normalizeManifests(env, files, objects, base.configs["mods.json"]);
   const configs: Record<string, unknown> = {};
   for (const [path, body] of Object.entries(files)) if (!path.startsWith("files/")) configs[path] = JSON.parse(body);
   for (const path of changed) {

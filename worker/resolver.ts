@@ -2,6 +2,7 @@ import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
+import { defaultMinecraftVersion, type ResourceFile as ManifestResource } from "../shared/schema.ts";
 
 const providerSchema = z.enum(["modrinth", "curseforge", "spigot", "hangar"]);
 const loaderSchema = z.enum(["paper", "fabric", "velocity"]);
@@ -17,9 +18,10 @@ export type Candidate = z.infer<typeof candidateSchema>;
 export const searchSchema = z.object({
   q: z.string().trim().min(1).max(200),
   loader: loaderSchema,
-  gameVersion: z.string().min(1).max(40),
+  gameVersion: z.string().min(1).max(40).default(defaultMinecraftVersion),
+  adjacent: z.union([z.boolean(), z.stringbool()]).optional(),
 }).strict();
-export type SearchInput = z.infer<typeof searchSchema>;
+export type SearchInput = z.input<typeof searchSchema>;
 export type SearchResult = { items: Candidate[]; unavailable: string[] };
 
 export const resolveSchema = z.object({
@@ -58,6 +60,7 @@ export type ResourceFile = {
   sha512?: string;
   size?: number;
   source: Record<string, unknown>;
+  origin?: ManifestResource["origin"];
 };
 export type Resolution = { id?: string; resource?: ResourceFile; dependencies: Candidate[]; requiresUpload?: string; version?: string };
 export interface ResolverEnv { CURSEFORGE_API_KEY?: string }
@@ -78,6 +81,7 @@ const jarHosts: Record<string, true> = {
   "api.papermc.io": true,
   "maven.fabricmc.net": true,
   "fill.papermc.io": true,
+  "fill-data.papermc.io": true,
   "meta.fabricmc.net": true,
   "mediafilez.forgecdn.net": true,
   "edge.forgecdn.net": true,
@@ -184,12 +188,16 @@ export async function searchResources(query: SearchInput, env: ResolverEnv): Pro
   const items: Candidate[] = [];
   const unavailable: string[] = [];
   const loaderFacets = input.loader === "paper" ? ["categories:paper", "categories:spigot", "categories:bukkit"] : [`categories:${input.loader}`];
+  // A Velocity build number is not a Minecraft version in Modrinth.
+  const exact = input.loader !== "velocity" && !input.adjacent;
   const facets = [loaderFacets, [input.loader === "fabric" ? "project_type:mod" : "project_type:plugin"]];
-  if (input.loader !== "velocity") facets.splice(1, 0, [`versions:${input.gameVersion}`]);
+  if (exact) facets.push([`versions:${input.gameVersion}`]);
   const jobs: Array<[string, () => Promise<Candidate[]>]> = [
     ["modrinth", async () => {
-      const data = await json<{ hits: Array<{ project_id: string; slug: string; title: string; description?: string }> }>(`https://api.modrinth.com/v2/search?query=${encodeURIComponent(input.q)}&limit=20&facets=${encodeURIComponent(JSON.stringify(facets))}`);
-      return data.hits.map((hit) => ({ provider: "modrinth", id: hit.project_id, title: hit.title, url: `https://modrinth.com/${input.loader === "fabric" ? "mod" : "plugin"}/${hit.slug}`, description: hit.description }));
+      const data = await json<{ hits: Array<{ project_id: string; slug: string; title: string; description?: string; categories?: string[]; versions?: string[] }> }>(`https://api.modrinth.com/v2/search?query=${encodeURIComponent(input.q)}&limit=20&facets=${encodeURIComponent(JSON.stringify(facets))}`);
+      return data.hits
+        .filter((hit) => hit.categories?.some((category) => loaderFacets.includes(`categories:${category}`)) && (!exact || hit.versions?.includes(input.gameVersion)))
+        .map((hit) => ({ provider: "modrinth", id: hit.project_id, title: hit.title, url: `https://modrinth.com/${input.loader === "fabric" ? "mod" : "plugin"}/${hit.slug}`, description: hit.description }));
     }],
     ["hangar", async () => {
       if (input.loader === "fabric") return [];
@@ -254,7 +262,10 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
     const dependencies = await dependencyCandidates(version);
     if (input.mode === "latest") return { resource: { target: file.filename, source: { type: "modrinth_latest", project: candidate.id, game_version: input.gameVersion, loader: input.loader } }, dependencies, version: version.version_number };
     const digest = file.hashes.sha256 ?? (await hashJar(file.url)).sha256;
-    return { resource: { ...lockedResource(file.url, file.filename, digest), sha512: file.hashes.sha512, size: file.size }, dependencies, version: version.version_number };
+    const origin = { type: "modrinth" as const, project: candidate.id, version: version.id, filename: file.filename };
+    return { resource: { ...lockedResource(file.url, file.filename, digest),
+      source: input.loader === "fabric" ? origin : { type: "url", url: file.url },
+      sha512: file.hashes.sha512, size: file.size, origin }, dependencies, version: version.version_number };
   }
   if (candidate.provider === "curseforge") {
     if (!env.CURSEFORGE_API_KEY) throw new Error("CurseForge is not configured");
@@ -266,7 +277,8 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
     if (!file.downloadUrl) return { dependencies: [], requiresUpload: `CurseForge blocks automatic downloads for ${file.displayName}`, version: String(file.id) };
     if (input.mode === "latest") return { resource: { target: file.fileName, source: { type: "curseforge_latest", project_id: Number(candidate.id), game_version: input.gameVersion, loader_type: modLoaderType } }, dependencies: [], version: String(file.id) };
     const hashed = await hashJar(file.downloadUrl);
-    return { resource: { ...lockedResource(file.downloadUrl, file.fileName, hashed.sha256), size: hashed.size }, dependencies: [], version: String(file.id) };
+    return { resource: { ...lockedResource(file.downloadUrl, file.fileName, hashed.sha256), size: hashed.size,
+      origin: { type: "curseforge", project_id: Number(candidate.id), file_id: file.id } }, dependencies: [], version: String(file.id) };
   }
   if (candidate.provider === "spigot") {
     const details = await json<{ premium?: boolean; external?: boolean; file?: { url?: string }; testedVersions?: string[] }>(`https://api.spiget.org/v2/resources/${encodeURIComponent(candidate.id)}`);
@@ -282,7 +294,8 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
       url = github;
     }
     const hashed = await hashJar(url);
-    return { resource: { ...lockedResource(url, jarName(url, candidate.title), hashed.sha256), size: hashed.size }, dependencies: [], version: String(latest.id) };
+    return { resource: { ...lockedResource(url, jarName(url, candidate.title), hashed.sha256), size: hashed.size,
+      origin: { type: "spigot", resource_id: Number(candidate.id), version_id: latest.id } }, dependencies: [], version: String(latest.id) };
   }
   const versions = await json<{ result?: Array<{ name: string; id: string }> }>(`https://hangar.papermc.io/api/v1/projects/${encodeURIComponent(candidate.id)}/versions?limit=20&platform=${input.loader === "velocity" ? "VELOCITY" : "PAPER"}&platformVersion=${encodeURIComponent(input.gameVersion)}`);
   const version = versions.result?.[0];
@@ -290,7 +303,8 @@ export async function resolveResource(raw: ResolveInput, env: ResolverEnv): Prom
   const platform = input.loader === "velocity" ? "VELOCITY" : "PAPER";
   const url = `https://hangar.papermc.io/api/v1/projects/${encodeURIComponent(candidate.id)}/versions/${encodeURIComponent(version.id)}/${platform}/download`;
   const hashed = await hashJar(url);
-  return { resource: { ...lockedResource(url, `${candidate.title}-${version.name}.jar`, hashed.sha256), size: hashed.size }, dependencies: [], version: version.name };
+  return { resource: { ...lockedResource(url, `${candidate.title}-${version.name}.jar`, hashed.sha256), size: hashed.size,
+    origin: { type: "hangar", project: candidate.id, version: version.name } }, dependencies: [], version: version.name };
 }
 
 function numericVersion(value: string): number[] {

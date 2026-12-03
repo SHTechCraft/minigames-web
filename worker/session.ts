@@ -28,6 +28,8 @@ export type Bindings = OssUploadEnv & ReleaseViewerEnv & {
   S3_SIGNER_PROFILE?: string;
   HOST_AGENT_URL?: string;
   HOST_AGENT_TOKEN?: string;
+  SCHEDULER_API_KEY?: string;
+  SCHEDULER_POSTGRES_URL?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   TELEMETRY_DATABASE_URL?: string;

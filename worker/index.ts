@@ -10,6 +10,7 @@ import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, 
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
 import { auth, readSession } from "./session.ts";
+import { schedulerRelease } from "./scheduler-release.ts";
 import type { Bindings } from "./session.ts";
 
 type WorkspaceEnv = { Bindings: Bindings; Variables: { actor: string; canEdit: boolean; canApprove: boolean } };
@@ -24,6 +25,7 @@ const requirePermission = (permission: "canEdit" | "canApprove") =>
     await next();
   });
 
+app.route("/api/scheduler/v1", schedulerRelease);
 app.use("/api/*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   c.header("X-Content-Type-Options", "nosniff");

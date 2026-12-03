@@ -90,4 +90,34 @@ describe("lazy release workspace", () => {
     expect(remaining["files/Lobby/spare.yml"]).toBeUndefined();
     expect(remaining["files/Lobby/render.yml"]).toEqual(oldTemplate);
   });
+
+  it("publishes pinned public mods without OSS and keeps unrelated private objects", async () => {
+    const pinned = { type: "modrinth", project: "Abc12345", version: "Def12345", filename: "api.jar" };
+    const retired = "depend/snapshot/mods/api/26.2/api.jar", shared = "depend/shared.jar";
+    const file = (target: string, path: string) => ({ target, source: { type: "file", path }, sha256: "a".repeat(64) });
+    const manifest = (artifacts: Record<string, { files: unknown[] }> = {}) => ({ schema_version: 1, artifacts });
+    const configs = {
+      "servers/Lobby.json": { core: lobby.core, memory: lobby.memory },
+      "servers/Proxy.json": { core: { ...lobby.core, kind: "velocity" }, memory: lobby.memory },
+      "cores.json": manifest({
+        "paper/1.21.4": { files: [file("paper.jar", shared)] },
+        "velocity/1.21.4": { files: [file("velocity.jar", shared)] },
+      }),
+      "mods.json": manifest({
+        "api/26.2": { files: [file("api.jar", retired)] },
+        "private/26.2": { files: [file("private.jar", shared)] },
+      }),
+      "plugins.json": manifest(), "worlds.json": manifest(),
+    };
+    const objects = { [retired]: object("api.jar"), [shared]: object("shared.jar") };
+    mocks.query.mockImplementation(async (sql: string) => sql.includes("submit_workspace") ? { rows: [{}] } : { rows: [{ ...revision, configs, objects }] });
+    const direct = { target: "api.jar", source: { type: "url", url: "https://cdn.modrinth.com/data/Abc12345/versions/Def12345/api.jar" }, sha256: "a".repeat(64) };
+    await submitWorkspaceChange(env, { revision: revision.id, title: "direct", changes: {
+      "mods.json": JSON.stringify(manifest({ ...configs["mods.json"].artifacts, "api/26.2": { files: [direct] } })),
+    } }, "MUA:1");
+    const submitted = mocks.query.mock.calls.find(([sql]) => String(sql).includes("submit_workspace"))?.[1];
+    expect(submitted?.[1]["mods.json"].artifacts["api/26.2"].files).toEqual([{ ...direct, source: pinned }]);
+    expect(submitted?.[2]).toEqual({ [shared]: objects[shared] });
+    expect(mocks.requireCasObject).not.toHaveBeenCalled();
+  });
 });

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { ResourceFile } from "../../shared/schema";
 import { api, commonError } from "../api";
 import { hashBlob, uploadBlob } from "../assets/upload";
+import { privateJarId } from "../assets/private-jar";
 import { Alert, Badge, Button, Checkbox, Dialog, Input, cn } from "./ui/index.tsx";
 import { LoaderIcon, SearchIcon, UploadIcon } from "./ui/icons.tsx";
 
@@ -18,11 +19,10 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   const uploadInput = useRef<HTMLInputElement>(null);
   const uploadId = useRef("");
   const pickJar = (id: string | undefined) => {
-    uploadId.current = id?.trim() ?? "";
+    uploadId.current = id?.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) ?? "";
     uploadInput.current?.click();
   };
   const [query, setQuery] = useState("");
-  const [privateId, setPrivateId] = useState("");
   const [items, setItems] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState<Candidate>();
   const [adjacent, setAdjacent] = useState(false);
@@ -31,13 +31,16 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState<string[]>([]);
-  const [privateOpen, setPrivateOpen] = useState(false);
+  const [searched, setSearched] = useState(false);
 
   async function search() {
     if (!query.trim()) return;
     setBusy(true);
     setError("");
     setResolution(undefined);
+    setSearched(false);
+    setItems([]);
+    setUnavailable([]);
     try {
       if (/^https:\/\//i.test(query.trim())) {
         const result = await api<Resolution>("/api/resolver/resolve", {
@@ -54,15 +57,14 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
         setSelected({ provider: "hangar", id: id || "resource", title: query.trim(), url: query.trim() });
         setResolution(result);
         setDependencies(new Set(result.dependencies.map((dependency) => dependency.id)));
-        setItems([]);
-        setUnavailable([]);
         return;
       }
       const result = await api<{ items: Candidate[]; unavailable: string[] }>(
-        `/api/resolver/search?q=${encodeURIComponent(query.trim())}&loader=${loader}&gameVersion=${encodeURIComponent(gameVersion)}`,
+        `/api/resolver/search?q=${encodeURIComponent(query.trim())}&loader=${loader}&gameVersion=${encodeURIComponent(gameVersion)}&adjacent=${adjacent}`,
       );
       setItems(result.items);
       setUnavailable(result.unavailable);
+      setSearched(true);
     } catch (cause) {
       setError(commonError(cause));
     } finally {
@@ -123,15 +125,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
   }
 
   async function upload(file?: File) {
-    const id = uploadId.current;
-    if (!file || !id) {
-      setError("请先填写资源 ID");
-      return;
-    }
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) {
-      setError("资源 ID 只能包含字母、数字、下划线和连字符");
-      return;
-    }
+    if (!file) return;
     setBusy(true);
     setError("");
     try {
@@ -141,9 +135,11 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
         throw new Error("JAR 文件格式无效");
       }
       const { sha256 } = await hashBlob(file);
+      const id = uploadId.current || privateJarId(file.size <= 32 * 1024 * 1024 ? new Uint8Array(await file.arrayBuffer()) : undefined, file.name, sha256);
       const objectKey = `cas/sha256/${sha256.slice(0, 2)}/${sha256}.jar`;
       await uploadBlob(file, { profileName: "cas", objectKey }, "application/java-archive");
-      onAdd([{ id, resource: { target: file.name, sha256, size: file.size, source: { type: "oss", key: objectKey } } }]);
+      const target = /[/\\\p{Cc}]/u.test(file.name) ? `${id}.jar` : file.name;
+      onAdd([{ id, resource: { target, sha256, size: file.size, source: { type: "oss", key: objectKey } } }]);
       onClose();
     } catch (cause) {
       setError(commonError(cause));
@@ -186,35 +182,15 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
               }}
               label={<span className="text-xs">允许相邻 Minecraft 版本</span>}
             />
-            <Button variant="text" onClick={() => setPrivateOpen((value) => !value)} aria-expanded={privateOpen}>
+            <Button variant="text" disabled={busy} onClick={() => pickJar(undefined)}>
               <UploadIcon className="size-3.5" />
               上传私有 JAR
             </Button>
           </div>
         </form>
 
-        {privateOpen && (
-          <form
-            className="flex gap-2 rounded-lg border border-border bg-surface/60 p-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (privateId.trim()) pickJar(privateId);
-            }}
-          >
-            <Input
-              className="font-mono text-xs"
-              value={privateId}
-              onChange={(event) => setPrivateId(event.target.value)}
-              placeholder="资源 ID"
-              aria-label="私有资源 ID"
-            />
-            <Button type="submit" variant="outline" disabled={busy || !privateId.trim()}>
-              选择 JAR
-            </Button>
-          </form>
-        )}
-
         {unavailable.length > 0 && <Alert tone="neutral">暂不可用：{unavailable.join("、")}</Alert>}
+        {searched && items.length === 0 && <p className="text-sm text-muted-foreground">未找到匹配资源</p>}
 
         {items.length > 0 && (
           <div className="max-h-60 space-y-1 overflow-auto rounded-lg border border-border p-1.5">
@@ -288,7 +264,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
 
             <div className="flex flex-wrap justify-end gap-2 pt-1">
               {resolution.requiresUpload && (
-                <Button variant="outline" disabled={busy || !selected} onClick={() => pickJar(selected?.id)}>
+                <Button variant="outline" disabled={busy || !selected} onClick={() => pickJar(resolution.id ?? selected?.id)}>
                   <UploadIcon className="size-3.5" />
                   <span>上传 JAR</span>
                 </Button>

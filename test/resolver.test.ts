@@ -13,22 +13,54 @@ function reply(body: unknown, status = 200, headers?: HeadersInit): Response {
 }
 
 describe("resource search", () => {
-  it("uses compatibility filters and isolates an unavailable provider", async () => {
+  it.each([
+    ["fabric", "mod"],
+    ["paper", "plugin"],
+  ] as const)("keeps only exact 26.2 %s results", async (loader, projectType) => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
-      if (url.hostname === "api.modrinth.com") {
-        const facets = JSON.parse(url.searchParams.get("facets")!);
-        expect(facets).toContainEqual(["categories:velocity"]);
-        expect(facets).not.toContainEqual(["versions:1.21.4"]);
-        return reply({ hits: [{ project_id: "p1", slug: "proxy", title: "Proxy", description: "A proxy plugin" }] });
-      }
+      if (url.hostname !== "api.modrinth.com") return reply([]);
+      const facets = JSON.parse(url.searchParams.get("facets")!);
+      expect(facets).toContainEqual([`versions:26.2`]);
+      expect(facets).toContainEqual([`project_type:${projectType}`]);
+      return reply({ hits: [
+        { project_id: "exact", slug: "exact", title: "Exact", categories: [loader], versions: ["26.2"] },
+        { project_id: "wrong-version", slug: "old", title: "Old", categories: [loader], versions: ["1.21.4"] },
+        { project_id: "wrong-loader", slug: "other", title: "Other", categories: ["neoforge"], versions: ["26.2"] },
+      ] });
+    });
+    globalThis.fetch = fetch as typeof globalThis.fetch;
+
+    const result = await searchResources({ q: "proxy", loader }, {});
+    expect(result.items.map((item) => item.id)).toEqual(["exact"]);
+  });
+
+  it.each([
+    { loader: "velocity", gameVersion: "4.2.0" },
+    { loader: "fabric", gameVersion: "26.2", adjacent: "true" },
+  ] as const)("retains platform and adjacent matches without an exact Minecraft filter: $loader", async (query) => {
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname !== "api.modrinth.com") return reply([]);
+      const facets = JSON.parse(url.searchParams.get("facets")!) as string[][];
+      expect(facets.flat().some((facet) => facet.startsWith("versions:"))).toBe(false);
+      return reply({ hits: [{ project_id: "other-version", slug: "other", title: "Other", categories: [query.loader], versions: ["26.1"] }] });
+    }) as typeof globalThis.fetch;
+    const result = await searchResources({ q: "Example", ...query }, {});
+    expect(result.items.map((item) => item.id)).toEqual(["other-version"]);
+  });
+
+  it("isolates an unavailable provider without forwarding authentication", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.modrinth.com") return reply({ hits: [] });
       if (url.hostname === "hangar.papermc.io") throw new Error("offline");
       return reply([]);
     });
     globalThis.fetch = fetch as typeof globalThis.fetch;
 
     const result = await searchResources({ q: "proxy", loader: "velocity", gameVersion: "1.21.4" }, {});
-    expect(result.items.map((item) => item.id)).toEqual(["p1"]);
+    expect(result.items).toEqual([]);
     expect(result.unavailable).toEqual(expect.arrayContaining(["curseforge", "hangar"]));
     expect(fetch.mock.calls.every(([, init]) => (init as RequestInit).redirect === "manual" && !new Headers((init as RequestInit).headers).has("cookie"))).toBe(true);
   });
@@ -44,9 +76,21 @@ describe("resource resolution", () => {
     }) as typeof globalThis.fetch;
 
     const result = await resolveResource({ candidate: { provider: "modrinth", id: "proj", title: "Plugin", url: "https://modrinth.com/plugin/proj" }, loader: "paper", gameVersion: "1.21.4", mode: "locked" }, {});
-    expect(result.resource).toMatchObject({ target: "plugin.jar", sha256: "a".repeat(64), source: { type: "url" } });
+    expect(result.resource).toMatchObject({ target: "plugin.jar", sha256: "a".repeat(64), source: { type: "url" },
+      origin: { type: "modrinth", project: "proj", version: "v1", filename: "plugin.jar" } });
     expect(result.dependencies).toHaveLength(1);
     expect(result.dependencies[0]?.id).toBe("dep");
+  });
+
+  it("locks a Fabric mod to exact upstream identifiers instead of a mirrored URL", async () => {
+    globalThis.fetch = vi.fn(async () => reply([{ id: "v1", version_number: "2.0",
+      files: [{ filename: "api.jar", url: "https://cdn.modrinth.com/data/proj/versions/v1/api.jar", primary: true, size: 42, hashes: { sha256: "a".repeat(64) } }] }])) as typeof globalThis.fetch;
+    const result = await resolveResource({
+      candidate: { provider: "modrinth", id: "proj", title: "API", url: "https://modrinth.com/mod/proj" },
+      loader: "fabric", gameVersion: "26.2", mode: "locked",
+    }, {});
+    expect(result.resource).toMatchObject({ target: "api.jar", sha256: "a".repeat(64), size: 42,
+      source: { type: "modrinth", project: "proj", version: "v1", filename: "api.jar" } });
   });
 
   it("reports CurseForge files whose authors block downloads", async () => {

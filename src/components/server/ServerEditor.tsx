@@ -119,7 +119,12 @@ export default function ServerEditor({ id, definition, draft, actions, readOnly 
     const next = copy(definition);
     for (const item of items) {
       const version = definition.core.minecraft_version;
-      manifest.artifacts[`${item.id}/${version}`] = { files: [item.resource] };
+      const key = `${item.id}/${version}`;
+      const bundle = manifest.artifacts[key];
+      if (bundle && (bundle.files.length !== 1 || bundle.files[0]?.sha256 !== item.resource.sha256 || !item.resource.sha256)) {
+        throw new Error(`资源 ${key} 已存在，未覆盖`);
+      }
+      manifest.artifacts[key] ??= { files: [item.resource] };
       const list = (next[kind] ??= []);
       const existing = list.find((entry) => entry.id === item.id);
       if (existing) existing.version = version;
@@ -551,7 +556,7 @@ function Components({
                     <td className="px-3.5 py-2.5 font-mono text-muted-foreground">
                       {key ? key.split("/")[1] : <Badge tone="danger">资源库缺失</Badge>}
                     </td>
-                    <td className="px-3.5 py-2.5 font-mono text-muted-foreground">{files.map((file) => file.source.type).join(" · ") || "—"}</td>
+                    <td className="px-3.5 py-2.5 font-mono text-muted-foreground">{files.map((file) => (file.origin?.type ?? (file.source.type === "file" ? "发布快照" : file.source.type)).replace(/_latest$/, "")).join(" · ") || "—"}</td>
                     <td className="break-all px-3.5 py-2.5 font-mono text-muted-foreground">{files.map((file) => file.target).join(" · ") || "—"}</td>
                     {onResolve && (
                       <td className="px-2 py-1.5 text-right">

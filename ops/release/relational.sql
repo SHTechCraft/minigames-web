@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS release.artifact_files (
   PRIMARY KEY(revision_id,path,artifact_key,ordinal),
   FOREIGN KEY(revision_id,path,artifact_key) REFERENCES release.artifact_bundles(revision_id,path,artifact_key) ON DELETE CASCADE
 );
+ALTER TABLE release.artifact_files ADD COLUMN IF NOT EXISTS origin jsonb CHECK (origin IS NULL OR jsonb_typeof(origin)='object');
 CREATE TABLE IF NOT EXISTS release.resource_packs (
   revision_id uuid NOT NULL, path text NOT NULL, pack_id text NOT NULL, pack_uuid uuid NOT NULL,
   sha1 text NOT NULL, sha256 text NOT NULL, size bigint NOT NULL, pack_format integer NOT NULL,
@@ -118,6 +119,7 @@ BEGIN
   IF f.sha256 IS NOT NULL THEN result:=result||jsonb_build_object('sha256',f.sha256); END IF;
   IF f.sha512_present THEN result:=result||jsonb_build_object('sha512',f.sha512); END IF;
   IF f.size IS NOT NULL THEN result:=result||jsonb_build_object('size',f.size); END IF;
+  IF f.origin IS NOT NULL THEN result:=result||jsonb_build_object('origin',f.origin); END IF;
   RETURN result;
 END $$;
 
@@ -180,7 +182,7 @@ BEGIN
     FOR f IN SELECT value,ordinality::integer-1 ordinal FROM jsonb_array_elements(b.value->'files') WITH ORDINALITY LOOP
      INSERT INTO release.artifact_files VALUES(p_revision,c.key,b.key,f.ordinal,f.value->>'target',f.value->>'sha256',f.value->>'sha512',f.value ? 'sha512',(f.value->>'size')::bigint,
       f.value#>>'{source,type}',f.value#>>'{source,path}',f.value#>>'{source,url}',f.value#>>'{source,key}',f.value#>>'{source,project}',f.value#>>'{source,version}',f.value#>>'{source,filename}',f.value#>>'{source,game_version}',f.value#>>'{source,loader}',
-      (f.value#>>'{source,resource_id}')::integer,(f.value#>>'{source,project_id}')::integer,(f.value#>>'{source,file_id}')::integer,(f.value#>>'{source,version_id}')::integer,(f.value#>>'{source,loader_type}')::integer);
+      (f.value#>>'{source,resource_id}')::integer,(f.value#>>'{source,project_id}')::integer,(f.value#>>'{source,file_id}')::integer,(f.value#>>'{source,version_id}')::integer,(f.value#>>'{source,loader_type}')::integer,f.value->'origin');
     END LOOP;
    END LOOP;
   ELSIF k='resourcepack' THEN
@@ -230,11 +232,25 @@ CREATE FUNCTION release.submit_workspace(p_revision_id uuid,p_configs jsonb,p_ob
 CREATE FUNCTION release.workspace_current() RETURNS TABLE(id uuid,configs jsonb,objects jsonb,version text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,release AS $$ SELECT r.id,release.revision_configs(r.id),release.revision_objects(r.id),r.version FROM release.targets t JOIN release.revisions r ON r.id=t.revision_id WHERE t.environment='prod' $$;
 CREATE FUNCTION release.workspace_revision(p_id uuid) RETURNS TABLE(id uuid,configs jsonb,objects jsonb,version text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,release AS $$ SELECT r.id,release.revision_configs(r.id),release.revision_objects(r.id),r.version FROM release.revisions r WHERE r.id=p_id $$;
 CREATE FUNCTION release.review_prod_candidate(p_revision_id uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,release AS $$ SELECT jsonb_build_object('id',r.id,'base',c.base_revision_id,'submitted_by',c.submitted_by,'approved_by',c.approved_by,'configs',release.revision_configs(r.id),'objects',release.revision_objects(r.id)) FROM release.prod_candidates c JOIN release.revisions r ON r.id=c.revision_id WHERE c.revision_id=p_revision_id $$;
+
+CREATE OR REPLACE FUNCTION release.runtime_configs(p_revision uuid) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,release AS $$
+ SELECT coalesce(jsonb_object_agg(c.path,CASE WHEN c.kind IN ('core','plugin','mod','world')
+  THEN jsonb_build_object('schema_version',1,'artifacts',coalesce((
+   SELECT jsonb_object_agg(b.artifact_key,jsonb_build_object('files',(
+    SELECT jsonb_agg(release.artifact_file_json(f)-'origin' ORDER BY f.ordinal) FROM release.artifact_files f
+    WHERE f.revision_id=b.revision_id AND f.path=b.path AND f.artifact_key=b.artifact_key))
+    ||CASE WHEN b.archive_present THEN jsonb_build_object('archive',b.archive) ELSE '{}'::jsonb END)
+   FROM release.artifact_bundles b WHERE b.revision_id=c.revision_id AND b.path=c.path),'{}'::jsonb))
+  ELSE release.document_json(c.revision_id,c.path,c.kind) END),'{}'::jsonb)
+ FROM release.config_documents c WHERE c.revision_id=p_revision
+$$;
+
 CREATE FUNCTION release.current_release() RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,release AS $$
 DECLARE result jsonb;
 BEGIN
- SELECT jsonb_build_object('id',r.id::text,'version',r.version,'configs',release.revision_configs(r.id),
+ SELECT jsonb_build_object('id',r.id::text,'version',r.version,'configs',release.runtime_configs(r.id),
                            'objects',release.revision_objects(r.id)) INTO result
  FROM release.targets t JOIN release.revisions r ON r.id=t.revision_id
  WHERE t.environment='prod' AND session_user='minigames_release_prod';

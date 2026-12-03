@@ -1,0 +1,101 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import { manifestKinds, manifestSchema } from "../shared/schema.ts";
+import { presignReleaseObject, type OssUploadEnv } from "./oss-upload.ts";
+import { releaseClient, releaseConnection, type ReleaseViewerEnv } from "./release-db.ts";
+
+export type SchedulerReleaseEnv = ReleaseViewerEnv & OssUploadEnv & {
+  SCHEDULER_API_KEY?: string;
+  SCHEDULER_POSTGRES_URL?: string;
+  SECRET_SALT?: string;
+};
+
+type Env = { Bindings: SchedulerReleaseEnv };
+
+const revisionSchema = z.strictObject({
+  id: z.uuid(),
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  configs: z.record(z.string(), z.record(z.string(), z.unknown())),
+  objects: z.record(z.string(), z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/), size: z.coerce.number().int().nonnegative(), object_key: z.string() })),
+});
+const downloadsSchema = z.strictObject({
+  revision: z.uuid(),
+  paths: z.array(z.string().min(1).max(1024)).min(1).max(50).refine((paths) => new Set(paths).size === paths.length, "paths must be distinct"),
+});
+
+function authorized(header: string | undefined, configured: string | undefined) {
+  const supplied = header?.startsWith("Bearer ") ? header.slice(7) : "";
+  const expected = configured && configured.length >= 32 ? configured : "";
+  return timingSafeEqual(createHash("sha256").update(supplied).digest(), createHash("sha256").update(expected).digest()) && expected.length > 0;
+}
+
+async function current(env: SchedulerReleaseEnv) {
+  const client = releaseClient(env, "VIEW");
+  try {
+    await client.connect();
+    const result = await client.query("SELECT * FROM release.workspace_current()");
+    if (!result.rows[0]) throw new HTTPException(503, { message: "Release unavailable" });
+    return revisionSchema.parse(result.rows[0]);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+function postgres(value: string | undefined) {
+  try {
+    const url = new URL(value ?? "");
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (!loopback || !url.username || !url.password || url.pathname !== "/postgres" || url.hash
+      || url.searchParams.size !== 1 || url.searchParams.get("sslmode") !== "disable") throw new Error();
+    const validated = new URL(releaseConnection(value, undefined));
+    return {
+      host: validated.hostname.startsWith("[") ? validated.hostname.slice(1, -1) : validated.hostname,
+      port: validated.port ? Number(validated.port) : 5432,
+      username: decodeURIComponent(validated.username),
+      password: decodeURIComponent(validated.password),
+    };
+  } catch {
+    throw new HTTPException(503, { message: "Scheduler database is unavailable" });
+  }
+}
+
+export const schedulerRelease = new Hono<Env>();
+
+schedulerRelease.use("*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  c.header("X-Content-Type-Options", "nosniff");
+  if (!authorized(c.req.header("Authorization"), c.env.SCHEDULER_API_KEY)) return c.json({ error: "Unauthorized" }, 401);
+  await next();
+});
+
+schedulerRelease.get("/", async (c) => {
+  const database = postgres(c.env.SCHEDULER_POSTGRES_URL);
+  const value = await current(c.env);
+  for (const kind of manifestKinds) {
+    const path = `${kind}.json`;
+    if (!value.configs[path]) continue;
+    const manifest = manifestSchema.parse(value.configs[path]);
+    for (const bundle of Object.values(manifest.artifacts)) {
+      for (const file of bundle.files) delete file.origin;
+    }
+    value.configs[path] = manifest;
+  }
+  return c.json({ ...value, postgres: database, ...(c.env.SECRET_SALT ? { secret_salt: c.env.SECRET_SALT } : {}) });
+});
+
+schedulerRelease.post("/downloads", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "Request too large" }, 413) }), async (c) => {
+  const input = downloadsSchema.parse(await c.req.json());
+  const value = await current(c.env);
+  if (input.revision !== value.id) throw new HTTPException(409, { message: "Release changed" });
+  const objects = input.paths.map((path) => {
+    if (!Object.hasOwn(value.objects, path)) throw new HTTPException(404, { message: "Object not found" });
+    const object = value.objects[path];
+    return [path, object] as const;
+  });
+  const entries = await Promise.all(objects.map(async ([path, object]) =>
+    [path, (await presignReleaseObject(c.env, object.object_key)).url] as const));
+  return c.json({ urls: Object.fromEntries(entries) });
+});
