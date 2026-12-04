@@ -144,10 +144,11 @@ export function useDraft(snapshot: Snapshot, accountId: string): Draft {
     return next;
   }, [changes, snapshot.files]);
 
-  const readOnly = Object.entries(snapshot.attachments)
-    .filter(([, file]) => !file.editable)
-    .map(([path]) => path);
-  const errors = useMemo(() => validateSnapshot(files, readOnly), [files, readOnly.join("\n")]);
+  const inheritedAttachments = useMemo(
+    () => Object.keys(snapshot.attachments).filter((path) => !Object.hasOwn(files, path) && changes[path] !== null),
+    [changes, files, snapshot.attachments],
+  );
+  const errors = useMemo(() => validateSnapshot(files, inheritedAttachments), [files, inheritedAttachments]);
   const cached = (path: string) => snapshot.files[path] ?? fileCache.get(`${snapshot.revision}\0${path}`);
 
   const patch = (batch: FileChanges) => {
