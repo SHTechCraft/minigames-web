@@ -1,5 +1,3 @@
-import { diffLines } from "diff";
-
 export type MergeConflict = {
   path: string;
   base: string | null;
@@ -32,9 +30,43 @@ function joinLines(lines: string[], trailingNewline: boolean): string {
 }
 
 function extractHunks(base: string, target: string): Hunk[] {
-  const parts = diffLines(base, target);
+  const a = splitLines(base);
+  const b = splitLines(target);
+
+  // Trim identical prefix and suffix for speed on large config files
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  if (aMid.length === 0 && bMid.length === 0) return [];
+
+  // Guard against extreme pathological sizes: fall back to a single replacement hunk
+  if (aMid.length * bMid.length > 4_000_000) {
+    return [{ baseStart: prefix, baseEnd: a.length - suffix, replacement: bMid }];
+  }
+
+  const n = aMid.length;
+  const m = bMid.length;
+  const dp: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      if (aMid[i] === bMid[j]) dp[i]![j] = dp[i + 1]![j + 1]! + 1;
+      else dp[i]![j] = Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+
   const hunks: Hunk[] = [];
-  let basePos = 0;
+  let i = 0;
+  let j = 0;
   let pendingStart: number | null = null;
   let pendingEnd = 0;
   let pendingReplacement: string[] = [];
@@ -47,24 +79,25 @@ function extractHunks(base: string, target: string): Hunk[] {
     }
   };
 
-  for (const part of parts) {
-    const lines = splitLines(part.value);
-    if (!part.added && !part.removed) {
+  while (i < n || j < m) {
+    if (i < n && j < m && aMid[i] === bMid[j]) {
       flush();
-      basePos += lines.length;
-    } else if (part.removed) {
+      i++;
+      j++;
+    } else if (i < n && (j === m || dp[i + 1]![j]! >= dp[i]![j + 1]!)) {
       if (pendingStart === null) {
-        pendingStart = basePos;
-        pendingEnd = basePos;
+        pendingStart = prefix + i;
+        pendingEnd = prefix + i;
       }
-      basePos += lines.length;
-      pendingEnd = basePos;
-    } else if (part.added) {
+      i++;
+      pendingEnd = prefix + i;
+    } else {
       if (pendingStart === null) {
-        pendingStart = basePos;
-        pendingEnd = basePos;
+        pendingStart = prefix + i;
+        pendingEnd = prefix + i;
       }
-      pendingReplacement.push(...lines);
+      pendingReplacement.push(bMid[j]!);
+      j++;
     }
   }
   flush();
