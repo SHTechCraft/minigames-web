@@ -21,9 +21,15 @@ site.use('*', async (c, next) => {
 site.all('/api', (c) => api.fetch(c.req.raw, env));
 site.all('/api/*', (c) => api.fetch(c.req.raw, env));
 site.get('/assets/*', serveStatic({ root: './dist', onFound: (_, c) => { c.header('Cache-Control', 'public, max-age=31536000, immutable'); } }));
+site.get('/server-icon.png', serveStatic({ path: './dist/server-icon.png', onFound: (_, c) => { c.header('Cache-Control', 'public, max-age=86400'); } }));
 site.get('/', serveStatic({ path: './dist/index.html' }));
+site.get('/status', serveStatic({ path: './dist/index.html' }));
+site.get('/rankings', serveStatic({ path: './dist/index.html' }));
+site.get('/rankings/*', serveStatic({ path: './dist/index.html' }));
+site.get('/servers', serveStatic({ path: './dist/index.html' }));
 site.get('/catalog', serveStatic({ path: './dist/index.html' }));
 site.get('/changes', serveStatic({ path: './dist/index.html' }));
+site.get('/users', serveStatic({ path: './dist/index.html' }));
 site.get('/account', serveStatic({ path: './dist/index.html' }));
 
 serve({ fetch: site.fetch, port, hostname: process.env.HOST || '127.0.0.1', overrideGlobalObjects: false },

@@ -221,10 +221,10 @@ export default function RankingsPage({ game = "bingo" }: { game?: string }) {
                   <td colSpan={4} className="p-6">
                     <EmptyState
                       icon={<TrophyIcon className="size-5" />}
-                      title={data && !data.configured ? "排行榜数据源未配置" : "暂无上榜记录"}
+                      title={data && !data.configured ? "排行榜暂时不可用" : "暂无上榜记录"}
                       description={
                         data && !data.configured
-                          ? "配置 BINGO_STATS_DATABASE_URL 后即可自动展示实时 Bingo 排行榜"
+                          ? "暂时无法连接到 Bingo 统计库，请稍后重试"
                           : scope === "month"
                             ? `${month} 暂无该难度的通关记录`
                             : "快去游戏里挑战第一名吧"
