@@ -4,14 +4,13 @@ import { defaultMinecraftVersion, externalServersSchema, serverId, version as ve
 import { serverPresets, sharedServerPreset } from "../../shared/presets.ts";
 import type { PageProps } from "../contracts.ts";
 import { jsonFile, jsonText } from "../store/draft.ts";
-import { Alert, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, SwitchRow, cn } from "../components/ui/index.tsx";
+import { Alert, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, NumberInput, Select, SwitchRow, Textarea, cn } from "../components/ui/index.tsx";
 import { GlobeIcon, PlusIcon, SearchIcon, ServerIcon, TerminalIcon, TrashIcon } from "../components/ui/icons.tsx";
 import ServerEditor from "../components/server/ServerEditor.tsx";
 import { useApi } from "../api.ts";
 import { RuntimeLogs } from "../components/RuntimeLogs.tsx";
 import { runtimeState, stateLabels, type Runtime } from "../runtime.ts";
 
-type ExternalEntry = [string, { address: string; minecraft_version: string; gamevoting: { name: string } }];
 const emptyServer = (kind: keyof typeof serverPresets, version: string): ServerDefinition => ({
   core: { kind, minecraft_version: version, java: kind !== "velocity" && Number(version.split(".", 1)[0]) >= 26 ? "25" : "21", jar: kind === "fabric" ? "fabric-server-launch.jar" : `${kind}.jar` },
   memory: { initial_mib: 1024, maximum_mib: 2048 },
@@ -51,7 +50,7 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
   );
   const external = useMemo(() => {
     const parsed = externalServersSchema.safeParse(jsonFile(draft.files, "servers/external-servers.json"));
-    return parsed.success ? (Object.entries(parsed.data) as ExternalEntry[]) : [];
+    return parsed.success ? Object.entries(parsed.data) : [];
   }, [draft.files]);
 
   const status = useApi<Runtime>("/api/runtime/prod/status", 10000).data;
@@ -59,7 +58,7 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
   const [dialog, setDialog] = useState<"create" | "delete" | "logs">();
   const requested = search.get("server");
   const selected = requested ?? servers[0]?.id ?? "";
-  const choose = (id: string) => navigate(`/?server=${encodeURIComponent(id)}`);
+  const choose = (id: string) => navigate(`/servers?server=${encodeURIComponent(id)}`);
   const needle = query.trim().toLowerCase();
   const filtered = servers.filter(({ id, value }) =>
     `${id} ${value.core.kind} ${value.core.minecraft_version} ${value.gamevoting?.name ?? ""}`.toLowerCase().includes(needle),
@@ -84,8 +83,10 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
         onClick={() => choose(id)}
         key={id}
         className={cn(
-          "flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left transition-colors",
-          active ? "bg-primary text-primary-foreground shadow-xs" : "text-foreground hover:bg-accent/70",
+          "flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
+          active
+            ? "border-selected-border bg-selected text-selected-foreground"
+            : "border-transparent text-foreground hover:bg-accent/70",
         )}
       >
         <span className="flex items-center justify-between gap-2">
@@ -94,7 +95,7 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
             {changed && (
               <span
                 title={isNew ? "新建" : "已修改"}
-                className={cn("shrink-0 text-[10px] font-normal", active ? "text-primary-foreground/75" : "text-muted-foreground")}
+                className={cn("shrink-0 text-[10px] font-normal", active ? "text-selected-foreground" : "text-muted-foreground")}
               >
                 {isNew ? "新" : "●"}
               </span>
@@ -103,30 +104,25 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
           {runtime?.state && (
             <span
               title={`${runtime.stale ? "数据已过期 · " : ""}${stateLabels[runtime.state] ?? runtime.state}`}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums",
-                active ? "text-primary-foreground/80" : "text-muted-foreground",
-              )}
+              className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums text-muted-foreground"
             >
               {runtime.stale && "过期"}
               <span
                 className={cn(
                   "size-1.5 rounded-full",
                   runtime.stale
-                    ? active ? "bg-primary-foreground/35" : "bg-muted-foreground/40"
+                    ? "bg-muted-foreground/40"
                     : runtime.state === "ready"
-                      ? active ? "bg-primary-foreground" : "bg-foreground"
+                      ? "bg-emerald-500"
                       : runtime.state === "starting" || runtime.state === "stopping"
-                        ? cn("animate-pulse border", active ? "border-primary-foreground" : "border-foreground")
-                        : active
-                          ? "bg-primary-foreground/35"
-                          : "bg-muted-foreground/40",
+                        ? "animate-pulse border border-amber-500"
+                        : "bg-muted-foreground/40",
                 )}
               />
             </span>
           )}
         </span>
-        <span className={cn("font-mono text-[11px]", active ? "text-primary-foreground/75" : "text-muted-foreground")}>
+        <span className={cn("font-mono text-[11px]", active ? "text-selected-foreground/75" : "text-muted-foreground")}>
           {value.core.kind} {value.core.minecraft_version}
         </span>
       </button>
@@ -181,12 +177,14 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
                     aria-current={active ? "true" : undefined}
                     onClick={() => choose(`external:${id}`)}
                     className={cn(
-                      "flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left transition-colors",
-                      active ? "bg-primary text-primary-foreground shadow-xs" : "hover:bg-accent/70",
+                      "flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                      active
+                        ? "border-selected-border bg-selected text-selected-foreground"
+                        : "border-transparent hover:bg-accent/70",
                     )}
                   >
                     <span className="truncate font-mono text-xs font-semibold">{id}</span>
-                    <span className={cn("truncate font-mono text-[11px]", active ? "text-primary-foreground/75" : "text-muted-foreground")}>
+                    <span className={cn("truncate font-mono text-[11px]", active ? "text-selected-foreground/75" : "text-muted-foreground")}>
                       {value.address}
                     </span>
                   </button>
@@ -221,7 +219,15 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
             }
           />
         ) : selected.startsWith("external:") ? (
-          <External id={selected.slice(9)} entries={external} />
+          <External
+            key={selected}
+            id={selected.slice(9)}
+            files={draft.files}
+            versions={versions}
+            canEdit={canEdit}
+            onPatch={(changes) => draft.patch(changes)}
+            onDeleted={() => navigate("/servers", { replace: true })}
+          />
         ) : (
           <EmptyState icon={<ServerIcon className="size-5" />} title={requested ? `子服 ${requested} 不存在` : "暂无子服"} />
         )}
@@ -251,7 +257,7 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
               variant="destructive"
               onClick={() => {
                 draft.patch({ [`servers/${current.id}.json`]: null });
-                navigate("/", { replace: true });
+                navigate("/servers", { replace: true });
                 setDialog(undefined);
               }}
             >
@@ -264,41 +270,161 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
   );
 }
 
-function External({ id, entries }: { id: string; entries: ExternalEntry[] }) {
-  const value = entries.find(([key]) => key === id)?.[1];
+function External({
+  id,
+  files,
+  versions,
+  canEdit,
+  onPatch,
+  onDeleted,
+}: {
+  id: string;
+  files: Record<string, string>;
+  versions: string[];
+  canEdit: boolean;
+  onPatch: (changes: Record<string, string | null>) => void;
+  onDeleted: () => void;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const all = externalServersSchema.safeParse(jsonFile(files, "servers/external-servers.json")).data ?? {};
+  const value = all[id];
   if (!value) return <EmptyState icon={<GlobeIcon className="size-5" />} title={`外服 ${id} 不存在`} />;
-  const rows = [
-    ["地址", value.address],
-    ["版本", value.minecraft_version],
-    ["大厅名称", value.gamevoting.name],
-  ];
+
+  const updateExternal = (mutate: (entry: (typeof all)[string]) => void) => {
+    const next = structuredClone(all);
+    const target = next[id];
+    if (!target) return;
+    mutate(target);
+    onPatch({ "servers/external-servers.json": jsonText(next) });
+  };
+
   return (
-    <Card>
+    <Card className="space-y-5">
       <CardHeader
         title={
           <span className="flex items-center gap-2 text-base">
             <GlobeIcon className="size-4 text-muted-foreground" />
             <span className="font-mono">{id}</span>
+            <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-normal text-muted-foreground">外服</span>
           </span>
         }
+        action={
+          canEdit && (
+            <Button variant="ghost" size="icon" aria-label="删除外服" title="删除外服" onClick={() => setConfirmDelete(true)}>
+              <TrashIcon className="size-3.5" />
+            </Button>
+          )
+        }
       />
-      <dl className="grid divide-y divide-border text-sm">
-        {rows.map(([label, text]) => (
-          <div key={label} className="grid grid-cols-[6rem_1fr] items-center gap-4 py-2.5">
-            <dt className="text-xs text-muted-foreground">{label}</dt>
-            <dd className="font-mono text-foreground">{text}</dd>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="服务器地址" hint="格式为 host:port">
+          <Input
+            className="font-mono"
+            readOnly={!canEdit}
+            value={value.address}
+            onChange={(event) => updateExternal((entry) => { entry.address = event.target.value; })}
+          />
+        </Field>
+        <Field label="Minecraft 版本">
+          <Input
+            className="font-mono"
+            list="external-known-versions"
+            readOnly={!canEdit}
+            value={value.minecraft_version}
+            onChange={(event) =>
+              updateExternal((entry) => {
+                entry.minecraft_version = event.target.value;
+                entry.gamevoting.min_version = event.target.value;
+                entry.gamevoting.max_version = event.target.value;
+              })
+            }
+          />
+          <datalist id="external-known-versions">
+            {versions.map((item) => <option key={item} value={item} />)}
+          </datalist>
+        </Field>
+        <Field label="大厅展示名称">
+          <Input
+            readOnly={!canEdit}
+            value={value.gamevoting.name}
+            onChange={(event) => updateExternal((entry) => { entry.gamevoting.name = event.target.value; })}
+          />
+        </Field>
+        <Field label="图标材质">
+          <Input
+            className="font-mono"
+            readOnly={!canEdit}
+            value={value.gamevoting.material}
+            onChange={(event) => updateExternal((entry) => { entry.gamevoting.material = event.target.value.toUpperCase(); })}
+          />
+        </Field>
+        <Field label="菜单排序">
+          <NumberInput
+            aria-label="菜单排序"
+            disabled={!canEdit}
+            value={value.gamevoting.order ?? 0}
+            onChange={(next) =>
+              updateExternal((entry) => {
+                entry.gamevoting.order = next === "" ? 0 : Number(next);
+              })
+            }
+          />
+        </Field>
+      </div>
+
+      <Field label="大厅描述" hint="每行一条">
+        <Textarea
+          readOnly={!canEdit}
+          rows={3}
+          value={(value.gamevoting.description ?? []).join("\n")}
+          onChange={(event) =>
+            updateExternal((entry) => {
+              const raw = event.target.value;
+              entry.gamevoting.description = raw ? raw.split("\n") : [];
+            })
+          }
+        />
+      </Field>
+
+      {confirmDelete && (
+        <Dialog title={`删除外服 ${id}？`} size="sm" onClose={() => setConfirmDelete(false)}>
+          <p className="text-sm text-muted-foreground">删除会记入草稿，提交并批准后生效。</p>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmDelete(false)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const next = structuredClone(all);
+                delete next[id];
+                onPatch({ "servers/external-servers.json": jsonText(next) });
+                setConfirmDelete(false);
+                onDeleted();
+              }}
+            >
+              删除
+            </Button>
           </div>
-        ))}
-      </dl>
+        </Dialog>
+      )}
     </Card>
   );
 }
+
+const serverTypeOptions = [
+  { value: "managed", label: "托管子服" },
+  { value: "external", label: "外服" },
+] as const;
 
 const coreOptions = [
   { value: "paper", label: "Paper" },
   { value: "fabric", label: "Fabric" },
   { value: "velocity", label: "Velocity" },
 ] as const;
+
+const addressPattern = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\]):[1-9][0-9]{0,4}$/;
 
 function CreateDialog({
   files,
@@ -311,22 +437,55 @@ function CreateDialog({
   onClose: () => void;
   onCreate: (changes: Record<string, string>, id: string) => void;
 }) {
+  const [serverType, setServerType] = useState<"managed" | "external">("managed");
   const [id, setId] = useState("");
   const [kind, setKind] = useState<"paper" | "fabric" | "velocity">("paper");
   const [minecraftVersion, setMinecraftVersion] = useState<string>(defaultMinecraftVersion);
   const [velocityVersion, setVelocityVersion] = useState(() => jsonFile<ServerDefinition>(files, "servers/Proxy.json")?.core?.minecraft_version ?? "");
-  const proxy = kind === "velocity";
+  const [address, setAddress] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [material, setMaterial] = useState("COMPASS");
+  const isExternal = serverType === "external";
+  const proxy = !isExternal && kind === "velocity";
   const version = proxy ? velocityVersion : minecraftVersion;
   const [standard, setStandard] = useState(true);
   const trimmed = id.trim();
-  const exists = Object.keys(files).some((path) => path.toLowerCase() === `servers/${trimmed.toLowerCase()}.json`);
+  const existingExternal = externalServersSchema.safeParse(jsonFile(files, "servers/external-servers.json")).data ?? {};
+  const exists =
+    Object.keys(files).some((path) => path.toLowerCase() === `servers/${trimmed.toLowerCase()}.json`) ||
+    Object.keys(existingExternal).some((key) => key.toLowerCase() === trimmed.toLowerCase());
   const idValid = serverId.safeParse(trimmed).success && trimmed.toLowerCase() !== "external-servers" && !exists;
   const versionValid = versionSchema.safeParse(version.trim()).success;
-  const valid = idValid && versionValid;
+  const addressValid = !isExternal || addressPattern.test(address.trim());
+  const valid = idValid && versionValid && addressValid;
 
   function submit() {
     if (!valid) return;
     const mcVersion = version.trim();
+    if (isExternal) {
+      const nextExternal = {
+        ...existingExternal,
+        [trimmed]: {
+          address: address.trim(),
+          minecraft_version: mcVersion,
+          gamevoting: {
+            id: trimmed.toLowerCase(),
+            name: displayName.trim() || trimmed,
+            material: material.trim().toUpperCase() || "COMPASS",
+            min_players: 1,
+            max_players: 100,
+            min_version: mcVersion,
+            max_version: mcVersion,
+            order: 300,
+            description: [],
+            rules: [],
+          },
+        },
+      };
+      onCreate({ "servers/external-servers.json": jsonText(nextExternal) }, `external:${trimmed}`);
+      return;
+    }
+
     const changes: Record<string, string> = {};
     const cores: Manifest = jsonFile(files, "cores.json") ?? { schema_version: 1, artifacts: {} };
     const definition = emptyServer(kind, mcVersion);
@@ -361,30 +520,104 @@ function CreateDialog({
           submit();
         }}
       >
-        <Field label="ID" hint="字母、数字、_ 或 -">
-          <Input className="font-mono" autoFocus placeholder="BedWars" value={id} onChange={(event) => setId(event.target.value)} />
-        </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="核心">
-            <Select value={kind} options={coreOptions} onValueChange={(next) => setKind(next as typeof kind)} />
-          </Field>
-          <Field label={proxy ? "Velocity 版本" : "Minecraft 版本"}>
-            <Input
-              className="font-mono"
-              list={proxy ? undefined : "known-mc-versions"}
-              placeholder={proxy ? undefined : defaultMinecraftVersion}
-              value={version}
-              onChange={(event) => (proxy ? setVelocityVersion : setMinecraftVersion)(event.target.value)}
-            />
-            {!proxy && (
-              <datalist id="known-mc-versions">
-                {versions.map((item) => <option key={item} value={item} />)}
-              </datalist>
-            )}
-          </Field>
+        <div role="tablist" aria-label="子服类型" className="grid grid-cols-2 rounded-lg bg-muted p-0.5">
+          {serverTypeOptions.map((option) => {
+            const active = serverType === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setServerType(option.value)}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-xs font-medium transition-all",
+                  active ? "bg-background text-selected-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
         </div>
-        {kind !== "velocity" && <SwitchRow label="附带标准套件" checked={standard} onCheckedChange={setStandard} />}
+
+        <Field label="ID" hint="字母、数字、_ 或 -">
+          <Input
+            className="font-mono"
+            autoFocus
+            placeholder={isExternal ? "survival" : "BedWars"}
+            value={id}
+            onChange={(event) => setId(event.target.value)}
+          />
+        </Field>
+
+        {isExternal ? (
+          <>
+            <Field label="服务器地址" hint="格式为 host:port">
+              <Input
+                className="font-mono"
+                placeholder="survival.talexck.com:25565"
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Minecraft 版本">
+                <Input
+                  className="font-mono"
+                  list="known-mc-versions"
+                  placeholder={defaultMinecraftVersion}
+                  value={minecraftVersion}
+                  onChange={(event) => setMinecraftVersion(event.target.value)}
+                />
+                <datalist id="known-mc-versions">
+                  {versions.map((item) => <option key={item} value={item} />)}
+                </datalist>
+              </Field>
+              <Field label="图标材质">
+                <Input
+                  className="font-mono"
+                  placeholder="COMPASS"
+                  value={material}
+                  onChange={(event) => setMaterial(event.target.value)}
+                />
+              </Field>
+            </div>
+            <Field label="大厅展示名称">
+              <Input
+                placeholder="例如 &a&l生存服"
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+              />
+            </Field>
+          </>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="核心">
+                <Select value={kind} options={coreOptions} onValueChange={(next) => setKind(next as typeof kind)} />
+              </Field>
+              <Field label={proxy ? "Velocity 版本" : "Minecraft 版本"}>
+                <Input
+                  className="font-mono"
+                  list={proxy ? undefined : "known-mc-versions"}
+                  placeholder={proxy ? undefined : defaultMinecraftVersion}
+                  value={version}
+                  onChange={(event) => (proxy ? setVelocityVersion : setMinecraftVersion)(event.target.value)}
+                />
+                {!proxy && (
+                  <datalist id="known-mc-versions">
+                    {versions.map((item) => <option key={item} value={item} />)}
+                  </datalist>
+                )}
+              </Field>
+            </div>
+            {kind !== "velocity" && <SwitchRow label="附带标准套件" checked={standard} onCheckedChange={setStandard} />}
+          </>
+        )}
+
         {trimmed && !idValid && <Alert tone="danger">{exists ? "ID 已存在" : "ID 无效"}</Alert>}
+        {isExternal && address.trim() && !addressValid && <Alert tone="danger">服务器地址格式需为 host:port</Alert>}
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="outline" onClick={onClose}>
             取消

@@ -6,11 +6,14 @@ import { versionBumps } from "../shared/release-version.ts";
 import { z } from "zod";
 import { assets } from "./assets.ts";
 import { accessForAccount, muaDisplayNames } from "./identity.ts";
-import { approveWorkspaceChange, closeWorkspaceChange, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChangeFile, workspaceChanges, workspaceFile, workspaceSnapshot } from "./release-workspace.ts";
+import { bingoRankingQuery, readBingoRankings } from "./rankings.ts";
+import { productionVersions } from "./release-db.ts";
+import { approveWorkspaceChange, closeWorkspaceChange, mergeWorkspaceChanges, previewMergeWorkspaceChanges, rollbackWorkspaceChange, submitWorkspaceChange, workspaceChange, workspaceChangeFile, workspaceChanges, workspaceFile, workspaceSnapshot } from "./release-workspace.ts";
 import { checkUpgrades, resolveResource, resolveSchema, searchResources, searchSchema, upgradeSchema } from "./resolver.ts";
 import { runtime } from "./runtime.ts";
 import { auth, readSession } from "./session.ts";
 import { schedulerRelease } from "./scheduler-release.ts";
+import { readTelemetry } from "./telemetry.ts";
 import type { Bindings } from "./session.ts";
 
 type WorkspaceEnv = { Bindings: Bindings; Variables: { actor: string; canEdit: boolean; canApprove: boolean } };
@@ -35,6 +38,24 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 app.route("/api", auth);
+app.get("/api/public/status", async (c) => {
+  const telemetry = await readTelemetry(c.env);
+  const versions = await productionVersions(c.env, telemetry?.revision);
+  return c.json({
+    online: Boolean(telemetry && !telemetry.stale),
+    stale: telemetry?.stale ?? true,
+    captured_at: telemetry?.captured_at ?? null,
+    applied_version: versions?.applied_version ?? null,
+    target_version: versions?.target_version ?? null,
+    player_count: telemetry?.player_count ?? 0,
+    servers: telemetry?.servers ?? [],
+    players: [] as string[],
+  });
+});
+app.get("/api/public/rankings/bingo", async (c) => {
+  const query = bingoRankingQuery.parse(c.req.query());
+  return c.json(await readBingoRankings(c.env, query));
+});
 app.use("/api/*", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: "请求过大" }, 413) }));
 app.use("/api/*", async (c, next) => {
   const session = await readSession(c);
@@ -63,6 +84,19 @@ app.post("/api/changes", requirePermission("canEdit"), async (c) => {
     changes: z.record(z.string().max(1024), z.string().max(512 * 1024).nullable()),
   }).parse(await c.req.json());
   return c.json(await submitWorkspaceChange(c.env, input, c.get("actor")), 201);
+});
+app.post("/api/changes/merge-preview", requirePermission("canApprove"), async (c) => {
+  const input = z.strictObject({ ids: z.array(revision).min(1).max(50) }).parse(await c.req.json());
+  return c.json(await previewMergeWorkspaceChanges(c.env, input.ids, c.get("actor"), c.get("canApprove")));
+});
+app.post("/api/changes/merge", requirePermission("canApprove"), async (c) => {
+  const input = z.strictObject({
+    ids: z.array(revision).min(1).max(50),
+    bump: z.enum(versionBumps).default("patch"),
+    title: z.string().trim().max(120).optional(),
+    resolutions: z.record(z.string().max(1024), z.string().max(512 * 1024).nullable()).optional(),
+  }).parse(await c.req.json());
+  return c.json(await mergeWorkspaceChanges(c.env, input, c.get("actor")));
 });
 app.get("/api/changes/:id", async (c) => {
   const change = await workspaceChange(c.env, revision.parse(c.req.param("id")), c.get("actor"), c.get("canApprove"), c.get("canEdit"));
@@ -97,6 +131,10 @@ app.route("/api/runtime", runtime);
 
 app.notFound((c) => c.json({ error: "接口不存在" }, 404));
 app.onError((error, c) => {
+  if (error.name === "MergeConflictError" && "currentRevision" in error && "conflicts" in error) {
+    const conflictError = error as Error & { currentRevision: string; conflicts: unknown[] };
+    return c.json({ error: conflictError.message, code: "merge_conflict", currentRevision: conflictError.currentRevision, conflicts: conflictError.conflicts }, 409);
+  }
   if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
   if (error instanceof z.ZodError) return c.json({ error: error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("\n") }, 400);
   if (error instanceof SyntaxError) return c.json({ error: "请求格式不是有效 JSON" }, 400);

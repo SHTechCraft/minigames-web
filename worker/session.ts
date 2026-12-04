@@ -24,6 +24,7 @@ export type Bindings = SchedulerReleaseEnv & {
   S3_SIGNER_BASE_URL?: string;
   S3_SIGNER_API_KEY?: string;
   S3_SIGNER_PROFILE?: string;
+  BINGO_STATS_DATABASE_URL?: string;
 };
 
 const sessionSchema = z.object({

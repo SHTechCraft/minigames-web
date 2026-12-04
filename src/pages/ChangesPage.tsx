@@ -1,14 +1,17 @@
-import { createTwoFilesPatch } from "diff";
 import { useEffect, useState } from "react";
-import { api, commonError, useApi } from "../api";
-import type { PageProps } from "../contracts";
-import { Alert, Badge, Button, Card, Diff, EmptyState, Dialog, Select, cn, formatTime } from "../components/ui/index.tsx";
-import { ChevronRightIcon, FileCodeIcon, LoaderIcon } from "../components/ui/icons.tsx";
-import { TelemetryBadge } from "../components/RuntimeLogs";
+import type { MergeConflict } from "../../shared/merge.ts";
 import { nextReleaseVersion, type ReleaseBump } from "../../shared/release-version";
+import { api, commonError, useApi } from "../api";
+import ConflictResolverDialog from "../components/ConflictResolverDialog.tsx";
+import { TelemetryBadge } from "../components/RuntimeLogs";
+import VisualDiff from "../components/VisualDiff.tsx";
+import { Alert, Badge, Button, Card, Checkbox, Dialog, EmptyState, Select, cn, formatTime } from "../components/ui/index.tsx";
+import { ChevronRightIcon, FileCodeIcon, GitMergeIcon, GitPullRequestIcon, LoaderIcon } from "../components/ui/icons.tsx";
+import type { PageProps } from "../contracts";
 
 type Change = {
   id: string;
+  number: number;
   title: string;
   state: "pending" | "approved" | "closed";
   submittedBy: string;
@@ -39,7 +42,16 @@ type Prod = {
     stale: boolean;
   };
 };
-type Confirm = { title: string; action: "approve" | "close" | "rollback"; body: unknown; path: string };
+type MergePreview = {
+  targetBaseRevision: string;
+  targetBaseVersion: string | null;
+  changes: { id: string; number: number; title: string; submittedBy: string; baseVersion: string | null }[];
+  files: string[];
+  conflicts: MergeConflict[];
+  canMerge: boolean;
+  selfOnlyError: string | null;
+};
+type Confirm = { title: string; action: "close" | "rollback"; body: unknown; path: string };
 
 const phaseLabels: Record<string, string> = {
   queued: "排队中",
@@ -49,7 +61,7 @@ const phaseLabels: Record<string, string> = {
   partial: "部分完成",
   failed: "失败",
 };
-const stateLabels: Record<Change["state"], string> = { pending: "待审批", approved: "已批准", closed: "已关闭" };
+const stateLabels: Record<Change["state"], string> = { pending: "待审批", approved: "已合并", closed: "已关闭" };
 const submitter = (change: Change) => change.submittedByName ?? (change.submittedBy.length > 16 ? change.submittedBy.slice(0, 8) + "…" : change.submittedBy);
 
 export default function ChangesPage({
@@ -73,9 +85,21 @@ export default function ChangesPage({
   const [confirm, setConfirm] = useState<Confirm>();
   const [bump, setBump] = useState<ReleaseBump>("patch");
 
+  // 多选合并状态
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [mergePreview, setMergePreview] = useState<{ ids: string[]; bump: ReleaseBump; preview: MergePreview }>();
+  const [mergeError, setMergeError] = useState("");
+
   useEffect(() => {
     setBump("patch");
   }, [selected]);
+
+  // 清除已不在待审批列表中的勾选
+  useEffect(() => {
+    if (!changes) return;
+    const pendingSet = new Set(changes.filter((c) => c.state === "pending").map((c) => c.id));
+    setCheckedIds((prev) => prev.filter((id) => pendingSet.has(id)));
+  }, [changes]);
 
   useEffect(() => {
     if (!selected) {
@@ -109,15 +133,49 @@ export default function ChangesPage({
       list.reload();
       if (action === "rollback" && result.id) navigate(`/changes?change=${result.id}`);
       else setDetailGeneration((value) => value + 1);
-      if (action === "approve") {
-        prod.reload();
-        refresh?.();
-      }
     } catch (cause) {
       setError(commonError(cause));
     } finally {
       setBusy(false);
       setConfirm(undefined);
+    }
+  }
+
+  async function startMergeFlow(ids: string[], targetBump: ReleaseBump) {
+    setBusy(true);
+    setError("");
+    setMergeError("");
+    try {
+      const preview = await api<MergePreview>("/api/changes/merge-preview", { ids });
+      setMergePreview({ ids, bump: targetBump, preview });
+    } catch (cause) {
+      setError(commonError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function commitMerge(resolutions?: Record<string, string | null>) {
+    if (!mergePreview) return;
+    setBusy(true);
+    setMergeError("");
+    try {
+      const result = await api<{ ok: true; id?: string; version?: string }>("/api/changes/merge", {
+        ids: mergePreview.ids,
+        bump: mergePreview.bump,
+        resolutions,
+      });
+      setMergePreview(undefined);
+      setCheckedIds([]);
+      list.reload();
+      prod.reload();
+      refresh?.();
+      if (result.id) navigate(`/changes?change=${result.id}`);
+      else setDetailGeneration((value) => value + 1);
+    } catch (cause) {
+      setMergeError(commonError(cause));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -131,12 +189,18 @@ export default function ChangesPage({
   const progress = telemetry?.update?.total ? `${telemetry.update.completed ?? 0}/${telemetry.update.total}` : "";
   const shown = detail && detail.id === selected ? detail : undefined;
 
+  const toggleChecked = (id: string, checked: boolean) => {
+    setCheckedIds((prev) => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((item) => item !== id)));
+  };
+
+  const nextBatchVersion = (b: ReleaseBump) => nextReleaseVersion(target ?? null, b);
+
   return (
     <div className="space-y-5">
       <Card className="flex flex-wrap items-center justify-between gap-3 py-3.5">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
           <span className="inline-flex items-center gap-2 text-sm font-semibold">
-            <span className={cn("size-2 rounded-full", telemetry && !telemetry.stale ? "bg-foreground" : "border border-muted-foreground")} />
+            <span className={cn("size-2 rounded-full", telemetry && !telemetry.stale ? "bg-emerald-500" : "border border-muted-foreground")} />
             生产服
           </span>
           {prod.loading ? (
@@ -159,7 +223,8 @@ export default function ChangesPage({
                   {phase && phase !== "none" && (
                     <Badge tone={telemetry.stale || phase === "complete" ? "neutral" : phase === "failed" || phase === "partial" ? "danger" : "warning"}>
                       {runningUpdate && !telemetry.stale && <LoaderIcon className="size-3" />}
-                      {telemetry.stale && "上次："}{phaseLabels[phase] ?? phase}
+                      {telemetry.stale && "上次："}
+                      {phaseLabels[phase] ?? phase}
                       {runningUpdate && progress && ` ${progress}`}
                     </Badge>
                   )}
@@ -170,11 +235,37 @@ export default function ChangesPage({
             </>
           )}
         </div>
+
+        {canApprove && checkedIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-selected-foreground">已选 {checkedIds.length} 条待审批</span>
+            <div className="w-32">
+              <Select
+                aria-label="合并目标版本号"
+                className="h-8 font-mono text-xs"
+                value={bump}
+                options={[
+                  { value: "patch", label: `v${nextBatchVersion("patch")}` },
+                  { value: "minor", label: `v${nextBatchVersion("minor")}` },
+                  { value: "major", label: `v${nextBatchVersion("major")}` },
+                ]}
+                onValueChange={(value) => setBump(value as ReleaseBump)}
+              />
+            </div>
+            <Button size="xs" variant="solid" disabled={busy} onClick={() => void startMergeFlow(checkedIds, bump)}>
+              <GitMergeIcon className="size-3.5" />
+              <span>合并发布</span>
+            </Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setCheckedIds([])}>
+              取消选择
+            </Button>
+          </div>
+        )}
       </Card>
 
-      {error && !confirm && <Alert tone="danger">{error}</Alert>}
+      {error && !confirm && !mergePreview && <Alert tone="danger">{error}</Alert>}
 
-      <div className="grid items-start gap-6 xl:grid-cols-[288px_minmax(0,1fr)]">
+      <div className="grid items-start gap-6 xl:grid-cols-[308px_minmax(0,1fr)]">
         <nav aria-label="变更列表" className="min-w-0 space-y-1 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-7rem)] xl:overflow-auto">
           {list.loading && (
             <div role="status" className="flex items-center gap-2 px-2 py-4 text-xs text-muted-foreground">
@@ -184,35 +275,59 @@ export default function ChangesPage({
           {list.error && <Alert tone="danger">{list.error}</Alert>}
           {changes?.map((change) => {
             const active = selected === change.id;
+            const isPending = change.state === "pending";
+            const checked = checkedIds.includes(change.id);
             return (
-              <button
-                type="button"
+              <div
                 key={change.id}
-                aria-current={active ? "true" : undefined}
-                onClick={() => navigate(`/changes?change=${change.id}`)}
                 className={cn(
-                  "flex w-full flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors",
-                  active ? "bg-primary text-primary-foreground shadow-xs" : "hover:bg-accent/60",
+                  "flex items-start gap-2 rounded-lg border px-2.5 py-2.5 transition-colors",
+                  active
+                    ? "border-selected-border bg-selected text-selected-foreground"
+                    : "border-transparent hover:bg-accent/60",
                 )}
               >
-                <span className="flex items-start justify-between gap-2">
-                  <span className="line-clamp-2 text-xs font-medium break-words">{change.title}</span>
-                  <span
-                    className={cn(
-                      "shrink-0 text-[10px]",
-                      active ? "text-primary-foreground/80" : change.state === "pending" ? "font-semibold text-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {change.version ? `v${change.version}` : stateLabels[change.state]}
+                {canApprove && isPending && (
+                  <div className="pt-0.5">
+                    <Checkbox
+                      aria-label={`选择 #${change.number}`}
+                      checked={checked}
+                      onCheckedChange={(value) => toggleChecked(change.id, value)}
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => navigate(`/changes?change=${change.id}`)}
+                  className="flex min-w-0 flex-1 flex-col gap-1 text-left"
+                >
+                  <span className="flex items-start justify-between gap-2">
+                    <span className={cn("line-clamp-2 text-xs break-words", active ? "font-semibold" : "font-medium text-foreground")}>
+                      <span className="mr-1.5 font-mono text-muted-foreground">#{change.number}</span>
+                      {change.title}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-[10px]",
+                        active
+                          ? "font-medium text-selected-foreground"
+                          : isPending
+                            ? "font-semibold text-amber-600 dark:text-amber-400"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {change.version ? `v${change.version}` : stateLabels[change.state]}
+                    </span>
                   </span>
-                </span>
-                <span className={cn("text-[10px]", active ? "text-primary-foreground/70" : "text-muted-foreground")}>
-                  {submitter(change)} · {formatTime(change.createdAt)}
-                </span>
-              </button>
+                  <span className="text-[10px] text-muted-foreground">
+                    {submitter(change)} · {formatTime(change.createdAt)}
+                  </span>
+                </button>
+              </div>
             );
           })}
-          {changes?.length === 0 && <EmptyState icon={<FileCodeIcon className="size-5" />} title="暂无变更" />}
+          {changes?.length === 0 && <EmptyState icon={<GitPullRequestIcon className="size-5" />} title="暂无变更" />}
         </nav>
 
         <section className="min-w-0 space-y-3">
@@ -223,12 +338,18 @@ export default function ChangesPage({
           ) : shown ? (
             <>
               <Card className="space-y-4">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={shown.state === "pending" ? "warning" : "neutral"}>{stateLabels[shown.state]}</Badge>
+                    <span className="font-mono text-sm font-semibold text-muted-foreground">#{shown.number}</span>
+                    <Badge tone={shown.state === "pending" ? "warning" : shown.state === "approved" ? "positive" : "neutral"}>
+                      {stateLabels[shown.state]}
+                    </Badge>
                     {shown.version && <span className="font-mono text-xs text-muted-foreground">v{shown.version}</span>}
                     {shown.baseVersion && shown.state === "pending" && (
                       <span className="font-mono text-xs text-muted-foreground">基于 v{shown.baseVersion}</span>
+                    )}
+                    {shown.state === "pending" && revision && shown.baseId && shown.baseId !== revision && (
+                      <Badge tone="warning">基准已落后，合并时将自动三方合并</Badge>
                     )}
                   </div>
                   <h2 className="text-lg font-semibold break-words">{shown.title}</h2>
@@ -241,9 +362,11 @@ export default function ChangesPage({
                   canApprove={canApprove}
                   canEdit={canEdit}
                   revision={revision}
+                  targetVersion={target ?? shown.baseVersion}
                   busy={busy}
                   bump={bump}
                   setBump={setBump}
+                  onApprove={(b) => void startMergeFlow([shown.id], b)}
                   ask={setConfirm}
                 />
               </Card>
@@ -276,6 +399,59 @@ export default function ChangesPage({
           </div>
         </Dialog>
       )}
+
+      {mergePreview && mergePreview.preview.conflicts.length > 0 && (
+        <ConflictResolverDialog
+          title={`合并冲突（目标 v${nextReleaseVersion(mergePreview.preview.targetBaseVersion, mergePreview.bump)}）`}
+          description={`正在合并 ${mergePreview.preview.changes.map((c) => `#${c.number}`).join("、")}，请解决以下冲突后统一发布`}
+          conflicts={mergePreview.preview.conflicts}
+          confirmLabel={`合并并发布 v${nextReleaseVersion(mergePreview.preview.targetBaseVersion, mergePreview.bump)}`}
+          busy={busy}
+          error={mergeError || mergePreview.preview.selfOnlyError || ""}
+          onCancel={() => {
+            setMergePreview(undefined);
+            setMergeError("");
+          }}
+          onConfirm={(resolutions) => commitMerge(resolutions)}
+        />
+      )}
+
+      {mergePreview && mergePreview.preview.conflicts.length === 0 && (
+        <Dialog
+          title={`确认合并并发布 v${nextReleaseVersion(mergePreview.preview.targetBaseVersion, mergePreview.bump)}？`}
+          size="sm"
+          onClose={() => !busy && setMergePreview(undefined)}
+        >
+          <div className="grid gap-4">
+            {mergePreview.preview.selfOnlyError && <Alert tone="danger">{mergePreview.preview.selfOnlyError}</Alert>}
+            {mergeError && <Alert tone="danger">{mergeError}</Alert>}
+            <div className="space-y-1.5 text-xs text-muted-foreground">
+              <p>将合并以下 {mergePreview.preview.changes.length} 条变更（共涉及 {mergePreview.preview.files.length} 个文件，无冲突）：</p>
+              <ul className="space-y-1 rounded-lg border border-border bg-surface p-2.5">
+                {mergePreview.preview.changes.map((c) => (
+                  <li key={c.id} className="truncate text-foreground">
+                    <span className="mr-1.5 font-mono text-muted-foreground">#{c.number}</span>
+                    {c.title}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={busy} onClick={() => setMergePreview(undefined)}>
+                取消
+              </Button>
+              <Button
+                variant="solid"
+                disabled={busy || !mergePreview.preview.canMerge}
+                onClick={() => void commitMerge()}
+              >
+                <GitMergeIcon className="size-3.5" />
+                <span>{busy ? "发布中…" : "确认发布"}</span>
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -285,18 +461,22 @@ function Actions({
   canApprove,
   canEdit,
   revision,
+  targetVersion,
   busy,
   bump,
   setBump,
+  onApprove,
   ask,
 }: {
   detail: Detail;
   canApprove: boolean;
   canEdit: boolean;
   revision?: string;
+  targetVersion: string | null;
   busy: boolean;
   bump: ReleaseBump;
   setBump: (value: ReleaseBump) => void;
+  onApprove: (bump: ReleaseBump) => void;
   ask: (confirm: Confirm) => void;
 }) {
   const pending = detail.state === "pending";
@@ -304,34 +484,33 @@ function Actions({
   const showClose = pending && detail.canClose;
   const showRollback = detail.state === "approved" && canEdit && !!detail.baseId && !!revision && detail.id === revision;
   if (!showApprove && !showClose && !showRollback) return null;
-  const nextVersion = (value: ReleaseBump) => nextReleaseVersion(detail.baseVersion, value);
+  const nextVersion = (value: ReleaseBump) => nextReleaseVersion(targetVersion, value);
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
       {showApprove && (
         <>
           <div className="w-36">
-          <Select
-            aria-label="版本号"
-            className="font-mono"
-            value={bump}
-            options={[
-              { value: "patch", label: `v${nextVersion("patch")}` },
-              { value: "minor", label: `v${nextVersion("minor")}` },
-              { value: "major", label: `v${nextVersion("major")}` },
-            ]}
-            onValueChange={(value) => setBump(value as ReleaseBump)}
-          />
+            <Select
+              aria-label="版本号"
+              className="font-mono"
+              value={bump}
+              options={[
+                { value: "patch", label: `v${nextVersion("patch")}` },
+                { value: "minor", label: `v${nextVersion("minor")}` },
+                { value: "major", label: `v${nextVersion("major")}` },
+              ]}
+              onValueChange={(value) => setBump(value as ReleaseBump)}
+            />
           </div>
           <Button
             size="sm"
             variant="solid"
             disabled={busy || !detail.canApprove}
             title={detail.canApprove ? undefined : "不能批准自己提交的变更"}
-            onClick={() =>
-              ask({ title: `批准并发布 v${nextVersion(bump)}？`, action: "approve", path: `/api/changes/${detail.id}/approve`, body: { bump } })
-            }
+            onClick={() => onApprove(bump)}
           >
-            批准
+            <GitMergeIcon className="size-3.5" />
+            <span>合并并发布</span>
           </Button>
           {!detail.canApprove && <span className="text-xs text-muted-foreground">需由他人批准</span>}
         </>
@@ -342,7 +521,7 @@ function Actions({
           variant="ghost"
           className="ml-auto"
           disabled={busy}
-          onClick={() => ask({ title: "关闭此变更？", action: "close", path: `/api/changes/${detail.id}/close`, body: {} })}
+          onClick={() => ask({ title: `关闭变更 #${detail.number}？`, action: "close", path: `/api/changes/${detail.id}/close`, body: {} })}
         >
           关闭
         </Button>
@@ -398,19 +577,7 @@ function ChangeFile({ id, path, readable }: { id: string; path: string; readable
               </button>
             </Alert>
           )}
-          {diff && (
-            <Diff
-              patch={createTwoFilesPatch(
-                diff.before === null ? "/dev/null" : `a/${path}`,
-                diff.after === null ? "/dev/null" : `b/${path}`,
-                diff.before ?? "",
-                diff.after ?? "",
-                undefined,
-                undefined,
-                { context: 3 },
-              )}
-            />
-          )}
+          {diff && <VisualDiff path={path} before={diff.before} after={diff.after} />}
         </div>
       )}
     </div>

@@ -1,8 +1,11 @@
 import { useMemo, useState } from "react";
 import { defaultMinecraftVersion, findArtifactKey, findCoreKey, manifestKinds, version } from "../../shared/schema.ts";
-import type { Bundle, Manifest, ManifestKind, ResourcePack, ResourcePacks, ServerDefinition } from "../../shared/schema.ts";
+import type { Bundle, Manifest, ManifestKind, ResourceFile, ResourcePack, ResourcePacks, ServerDefinition } from "../../shared/schema.ts";
 import { packReferenceKey, readPackReference, type PackReference } from "../../shared/resource-pack-references.ts";
 import { api, commonError } from "../api.ts";
+import PackDropzone from "../components/PackDropzone.tsx";
+import ResourceResolverDialog from "../components/ResourceResolverDialog.tsx";
+import WorldDropzone from "../components/WorldDropzone.tsx";
 import {
   Alert,
   Badge,
@@ -16,7 +19,7 @@ import {
   Select,
   Tabs,
 } from "../components/ui/index.tsx";
-import { ArrowUpCircleIcon, ArrowUpRightIcon, PackageIcon, SearchIcon, TrashIcon } from "../components/ui/icons.tsx";
+import { ArrowUpCircleIcon, ArrowUpRightIcon, PackageIcon, PlusIcon, SearchIcon, TrashIcon } from "../components/ui/icons.tsx";
 import type { PageProps } from "../contracts.ts";
 import { jsonFile, jsonText } from "../store/draft.ts";
 import type { Draft } from "../store/draft.ts";
@@ -39,6 +42,10 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
   const [segment, setSegment] = useState<Segment>("plugins");
   const [query, setQuery] = useState("");
   const [upgrade, setUpgrade] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addVersion, setAddVersion] = useState<string>(defaultMinecraftVersion);
+  const [addWorldId, setAddWorldId] = useState("");
+  const [addPackName, setAddPackName] = useState("");
 
   const { manifests, packs, references } = useMemo(() => {
     const manifests = Object.fromEntries(
@@ -128,6 +135,12 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
             onChange={(event) => setQuery(event.target.value)}
           />
           </div>
+          {canEdit && segment !== "cores" && (
+            <Button variant="solid" size="md" className="shrink-0" onClick={() => setAdding(true)}>
+              <PlusIcon className="size-3.5" />
+              <span>添加资源</span>
+            </Button>
+          )}
           {canEdit && ["plugins", "mods", "cores"].includes(segment) && (
             <Button variant="outline" size="md" className="shrink-0" onClick={() => setUpgrade(true)} title="检查其他 Minecraft 版本的可用发行版">
               <ArrowUpCircleIcon className="size-3.5" />
@@ -144,7 +157,6 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
               <tr className="border-b border-border bg-muted/60 text-muted-foreground">
                 <th className="px-4 py-3 font-medium">资源</th>
                 <th className="px-4 py-3 font-medium">来源</th>
-                <th className="px-4 py-3 font-medium">哈希</th>
                 <th className="px-4 py-3 font-medium">引用</th>
                 {canEdit && <th className="w-px px-2 py-3" />}
               </tr>
@@ -162,9 +174,6 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
                       <ResourceSources resource={resource} />
                     </td>
                     <td className="px-4 py-3">
-                      <ResourceHashes resource={resource} />
-                    </td>
-                    <td className="px-4 py-3">
                       {users.length ? (
                         <Collapsible
                           title={<span className="font-mono text-xs">{users.length} 个子服</span>}
@@ -175,12 +184,12 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
                             {users.map((id) => (
                               <a
                                 key={id}
-                                className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground no-underline transition-colors hover:border-foreground hover:bg-accent"
-                                href={`/?server=${encodeURIComponent(id)}`}
+                                className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground no-underline transition-colors hover:border-selected-border hover:bg-selected hover:text-selected-foreground"
+                                href={`/servers?server=${encodeURIComponent(id)}`}
                                 onClick={(event) => {
                                   if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
                                     event.preventDefault();
-                                    navigate(`/?server=${encodeURIComponent(id)}`);
+                                    navigate(`/servers?server=${encodeURIComponent(id)}`);
                                   }
                                 }}
                               >
@@ -222,7 +231,137 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
       )}
 
       {canEdit && upgrade && <UpgradeDialog draft={draft} manifests={manifests} onClose={() => setUpgrade(false)} />}
+
+      {canEdit && adding && (segment === "plugins" || segment === "mods") && (
+        <CatalogAddArtifactDialog
+          kind={segment}
+          defaultVersion={addVersion}
+          onVersionChange={setAddVersion}
+          onAdd={(items, targetVersion) => {
+            const next = structuredClone(manifests[segment]);
+            for (const item of items) {
+              const key = `${item.id}/${targetVersion}`;
+              next.artifacts[key] = { files: [item.resource] };
+            }
+            draft.patch({ [`${segment}.json`]: jsonText(next) });
+            setAdding(false);
+          }}
+          onClose={() => setAdding(false)}
+        />
+      )}
+
+      {canEdit && adding && segment === "worlds" && (
+        <Dialog title="添加地图模板" size="sm" onClose={() => setAdding(false)}>
+          <div className="grid gap-4">
+            <Field label="地图模板 ID">
+              <Input
+                placeholder="例如 bingo_lobby"
+                className="font-mono"
+                value={addWorldId}
+                onChange={(event) => setAddWorldId(event.target.value)}
+              />
+            </Field>
+            {/^[A-Za-z0-9_-]+$/.test(addWorldId.trim()) ? (
+              <WorldDropzone
+                onUpload={(file) => {
+                  const worldId = addWorldId.trim();
+                  const next = structuredClone(manifests.worlds);
+                  next.artifacts[worldId] = { files: [file] };
+                  draft.patch({ "worlds.json": jsonText(next) });
+                  setAddWorldId("");
+                  setAdding(false);
+                }}
+              />
+            ) : (
+              <p className="text-xs text-muted-foreground">请先输入有效的地图模板 ID（仅限字母、数字、下划线和连字符）</p>
+            )}
+          </div>
+        </Dialog>
+      )}
+
+      {canEdit && adding && segment === "resourcepacks" && (
+        <Dialog title="添加材质包" size="sm" onClose={() => setAdding(false)}>
+          <div className="grid gap-4">
+            <Field label="材质包标识">
+              <Input
+                placeholder="例如 my_pack"
+                className="font-mono"
+                value={addPackName}
+                onChange={(event) => setAddPackName(event.target.value)}
+              />
+            </Field>
+            {/^[A-Za-z0-9_-]+$/.test(addPackName.trim()) ? (
+              <PackDropzone
+                packId={addPackName.trim()}
+                onUpload={(uploaded) => {
+                  const key = addPackName.trim();
+                  const file = jsonFile<ResourcePacks>(draft.files, "resourcepacks.json") ?? { schema_version: 1, packs: {} };
+                  const next = structuredClone(file);
+                  next.packs[key] = uploaded;
+                  draft.patch({ "resourcepacks.json": jsonText(next) });
+                  setAddPackName("");
+                  setAdding(false);
+                }}
+              />
+            ) : (
+              <p className="text-xs text-muted-foreground">请先输入有效的材质包标识（仅限字母、数字、下划线和连字符）</p>
+            )}
+          </div>
+        </Dialog>
+      )}
     </section>
+  );
+}
+
+function CatalogAddArtifactDialog({
+  kind,
+  defaultVersion,
+  onVersionChange,
+  onAdd,
+  onClose,
+}: {
+  kind: "plugins" | "mods";
+  defaultVersion: string;
+  onVersionChange: (v: string) => void;
+  onAdd: (items: { id: string; resource: ResourceFile }[], targetVersion: string) => void;
+  onClose: () => void;
+}) {
+  const [step, setStep] = useState<"version" | "resolve">("version");
+  const [ver, setVer] = useState(defaultVersion);
+  if (step === "resolve") {
+    return (
+      <ResourceResolverDialog
+        loader={kind === "mods" ? "fabric" : "paper"}
+        gameVersion={ver}
+        onAdd={(items) => onAdd(items, ver)}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <Dialog title={kind === "mods" ? "添加模组到资源库" : "添加插件到资源库"} size="sm" onClose={onClose}>
+      <form
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!version.safeParse(ver.trim()).success) return;
+          onVersionChange(ver.trim());
+          setStep("resolve");
+        }}
+      >
+        <Field label="适用 Minecraft 版本">
+          <Input className="font-mono" value={ver} onChange={(event) => setVer(event.target.value)} placeholder="1.21.11" />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button type="submit" variant="solid" disabled={!version.safeParse(ver.trim()).success}>
+            下一步：选择资源
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -257,35 +396,17 @@ function ResourceSources({ resource }: { resource: CatalogResource }) {
           <li key={target} className="break-all font-mono">
             <span className="text-foreground">{target}</span>
             <span className="block text-[11px] text-muted-foreground">
-              {source.type === "file" && !upstream ? "发布快照 · 原来源未记录" : source.type.replace(/_latest$/, "")}
-              {origin ? ` · ${origin}` : ""}
+              {source.type === "file" && !upstream
+                ? "私有存储"
+                : source.type === "oss"
+                  ? "私有存储"
+                  : source.type.replace(/_latest$/, "")}
+              {source.type !== "file" && source.type !== "oss" && origin ? ` · ${origin}` : ""}
             </span>
           </li>
         );
       })}
     </ul>
-  );
-}
-
-function ResourceHashes({ resource }: { resource: CatalogResource }) {
-  const hashes =
-    "files" in resource
-      ? resource.files.flatMap((file) => (file.sha256 ? [["SHA-256", file.sha256]] : file.sha512 ? [["SHA-512", file.sha512]] : []))
-      : [
-          ...(resource.sha1 ? [["SHA-1", resource.sha1]] : []),
-          ...("sha256" in resource ? [["SHA-256", resource.sha256]] : []),
-        ];
-  if (!hashes.length) return <span className="text-xs whitespace-nowrap text-muted-foreground">未锁定</span>;
-  return (
-    <Collapsible title={<code className="text-xs text-muted-foreground">{hashes[0][1].slice(0, 12)}…</code>} triggerClassName="py-0 font-normal">
-      <ul className="space-y-1 break-all font-mono text-[11px] text-muted-foreground">
-        {hashes.map(([kind, hash], index) => (
-          <li key={index}>
-            <span className="font-medium text-foreground">{kind}</span> {hash}
-          </li>
-        ))}
-      </ul>
-    </Collapsible>
   );
 }
 

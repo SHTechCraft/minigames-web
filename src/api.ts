@@ -26,25 +26,43 @@ export function commonError(error: unknown) {
 export function useApi<T>(path: string | undefined, refreshMs?: number) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string }>({ path: "" });
   const [generation, setGeneration] = useState(0);
-  const refresh = useEffectEvent(async (url: string, signal: AbortSignal) => {
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useEffectEvent(async (url: string, signal: AbortSignal, minSpinMs: number) => {
+    const started = Date.now();
+    setRefreshing(true);
     try {
       const data = await api<T>(url, undefined, signal);
       if (!signal.aborted) setState({ path: url, data });
     } catch (error) {
       if (!signal.aborted) setState((prev) => ({ path: url, data: prev.path === url ? prev.data : undefined, error: commonError(error) }));
+    } finally {
+      if (!signal.aborted) {
+        const remaining = minSpinMs - (Date.now() - started);
+        if (remaining > 0) {
+          window.setTimeout(() => {
+            if (!signal.aborted) setRefreshing(false);
+          }, remaining);
+        } else {
+          setRefreshing(false);
+        }
+      }
     }
   });
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setRefreshing(false);
+      return;
+    }
     const controller = new AbortController();
-    void refresh(path, controller.signal);
-    const timer = refreshMs ? window.setInterval(() => void refresh(path, controller.signal), refreshMs) : undefined;
+    void refresh(path, controller.signal, generation > 0 ? 450 : 0);
+    const timer = refreshMs ? window.setInterval(() => void refresh(path, controller.signal, 0), refreshMs) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [path, refreshMs, generation]);
   return {
     data: state.path === path ? state.data : undefined,
     error: state.path === path ? state.error : undefined,
     loading: Boolean(path && state.path !== path),
+    refreshing,
     reload: () => setGeneration((value) => value + 1),
   };
 }

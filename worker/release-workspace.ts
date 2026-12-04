@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HTTPException } from "hono/http-exception";
+import { mergeFileContent, type MergeConflict } from "../shared/merge.ts";
 import { editablePath, manifestKinds, manifestSchema, serverSchema, validateSnapshot } from "../shared/schema.ts";
 import type { ResourceFile, ServerDefinition } from "../shared/schema.ts";
 import type { ReleaseBump } from "../shared/release-version.ts";
@@ -17,6 +18,18 @@ type Env = ReleaseViewerEnv & OssUploadEnv & ResolverEnv;
 type ObjectMeta = { sha256: string; size: number; object_key: string };
 type Revision = { id: string; version: string | null; configs: Record<string, unknown>; objects: Record<string, ObjectMeta> };
 type ChangeInput = { revision: string; title: string; changes: Record<string, string | null> };
+
+export class MergeConflictError extends Error {
+  readonly status = 409;
+  readonly currentRevision: string;
+  readonly conflicts: MergeConflict[];
+  constructor(message: string, currentRevision: string, conflicts: MergeConflict[]) {
+    super(message);
+    this.name = "MergeConflictError";
+    this.currentRevision = currentRevision;
+    this.conflicts = conflicts;
+  }
+}
 
 async function query<T>(env: Env, role: "VIEW" | "SUBMITTER" | "APPROVER", text: string, values: unknown[] = []): Promise<T[]> {
   const client = releaseClient(env, role);
@@ -65,10 +78,21 @@ export async function workspaceFile(env: Env, revisionId: string, path: string) 
   return { text };
 }
 
+function assignChangeNumbers<T extends { id: string; createdAt: Date | string }>(rows: T[]): Map<string, number> {
+  const ordered = [...rows].sort((a, b) => {
+    const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    return diff !== 0 ? diff : a.id.localeCompare(b.id);
+  });
+  const numbers = new Map<string, number>();
+  ordered.forEach((row, index) => numbers.set(row.id, index + 1));
+  return numbers;
+}
+
 export async function workspaceChanges(env: Env) {
-  const changes = await query<{ id: string; title: string; state: "pending" | "approved" | "closed"; submittedBy: string; createdAt: Date; version: string | null }>(env, "VIEW",
+  const rows = await query<{ id: string; title: string; state: "pending" | "approved" | "closed"; submittedBy: string; createdAt: Date; version: string | null }>(env, "VIEW",
     'SELECT id::text,title,state,submitted_by AS "submittedBy",created_at AS "createdAt",version FROM release.workspace_changes()');
-  return { changes };
+  const numbers = assignChangeNumbers(rows);
+  return { changes: rows.map((row) => ({ ...row, number: numbers.get(row.id) ?? 0 })) };
 }
 
 type ChangeRow = { id: string; title: string; state: "pending" | "approved" | "closed"; submittedBy: string; createdAt: Date; baseId: string | null; revisionId: string; version: string | null; baseVersion: string | null };
@@ -93,10 +117,11 @@ function changedPaths(before: Revision | undefined, after: Revision) {
 }
 
 export async function workspaceChange(env: Env, id: string, actor: string, canApprove: boolean, canEdit: boolean) {
-  const item = await changeRow(env, id);
+  const [item, list] = await Promise.all([changeRow(env, id), workspaceChanges(env)]);
+  const number = list.changes.find((row) => row.id === id)?.number ?? 0;
   const after = await revision(env, item.revisionId), before = item.baseId ? await revision(env, item.baseId) : undefined;
   const files = changedPaths(before, after).map((path) => ({ path, readable: path in (before?.configs ?? {}) || path in after.configs || readable(path, before?.objects[path]) || readable(path, after.objects[path]) }));
-  return { ...item, files, canApprove: item.state === "pending" && canApprove && item.submittedBy !== actor, canClose: item.state === "pending" && (canApprove || (canEdit && item.submittedBy === actor)) };
+  return { ...item, number, files, canApprove: item.state === "pending" && canApprove && item.submittedBy !== actor, canClose: item.state === "pending" && (canApprove || (canEdit && item.submittedBy === actor)) };
 }
 
 export async function workspaceChangeFile(env: Env, id: string, path: string) {
@@ -244,21 +269,54 @@ async function loadAffectedTemplates(env: Env, base: Revision, files: Record<str
   }
 }
 
+async function readRevisionText(env: Env, value: Revision | undefined, path: string): Promise<string | null> {
+  if (!value) return null;
+  if (Object.hasOwn(value.configs, path)) return `${JSON.stringify(value.configs[path], null, 2)}\n`;
+  const meta = value.objects[path];
+  if (!meta) return null;
+  if (!readable(path, meta)) throw new HTTPException(400, { message: `${path}: 文件不可打开` });
+  const text = await getCasText(env, meta.object_key, meta.sha256, meta.size);
+  if (text === undefined) throw new HTTPException(400, { message: `${path}: 文件不是可编辑文本` });
+  return text;
+}
+
 export async function submitWorkspaceChange(env: Env, input: ChangeInput, actor: string) {
   const base = await revision(env);
-  if (base.id !== input.revision) throw new HTTPException(409, { message: "生产配置已更新，请刷新后重试" });
+  const ancestor = base.id === input.revision ? base : await revision(env, input.revision);
   const files = configFiles(base), objects = { ...base.objects }, changed = new Set<string>();
-  for (const [path, body] of Object.entries(input.changes)) {
+  const conflicts: MergeConflict[] = [];
+
+  for (const [path, incoming] of Object.entries(input.changes)) {
     const meta = Object.hasOwn(objects, path) ? objects[path] : undefined;
     const old = Object.hasOwn(files, path) ? files[path] : null;
     if (!editablePath(path) || (meta && !readable(path, meta))) throw new HTTPException(400, { message: `${path}: 文件不可编辑` });
-    if (body !== null && (Buffer.byteLength(body) > maxEditableSize || body.includes("\0"))) throw new HTTPException(400, { message: `${path}: 必须是 512 KiB 以内的文本` });
+    if (incoming !== null && (Buffer.byteLength(incoming) > maxEditableSize || incoming.includes("\0"))) throw new HTTPException(400, { message: `${path}: 必须是 512 KiB 以内的文本` });
+
+    let body = incoming;
+    if (base.id !== ancestor.id) {
+      const ancestorText = await readRevisionText(env, ancestor, path);
+      const currentText = await readRevisionText(env, base, path);
+      const merged = mergeFileContent(path, ancestorText, currentText, incoming, {
+        current: base.version ? `当前线上 v${base.version}` : "当前线上版本",
+        incoming: "本次提交",
+      });
+      if (!merged.ok) {
+        conflicts.push(merged.conflict);
+        continue;
+      }
+      body = merged.content;
+    }
+
     if (meta) {
       if (body !== null && Buffer.byteLength(body) === meta.size && createHash("sha256").update(body).digest("hex") === meta.sha256) continue;
       if (await getCasText(env, meta.object_key, meta.sha256, meta.size) === undefined) throw new HTTPException(400, { message: `${path}: 文件不是可编辑文本` });
     } else if (old === body) continue;
     changed.add(path);
     if (body === null) { delete files[path]; delete objects[path]; } else files[path] = body;
+  }
+
+  if (conflicts.length > 0) {
+    throw new MergeConflictError("线上配置已更新，部分文件存在合并冲突，请解决后再提交", base.id, conflicts);
   }
   if (!changed.size) throw new HTTPException(400, { message: "没有配置改动" });
   if (!files["servers/Lobby.json"] || !files["servers/Proxy.json"]) throw new HTTPException(400, { message: "Lobby 和 Proxy 不能删除" });
@@ -281,6 +339,189 @@ export async function submitWorkspaceChange(env: Env, input: ChangeInput, actor:
     if (path.startsWith("depend/") && !equalMeta(old, meta)) await requireCasObject(env, meta.object_key, meta.size);
   }
   return storeRevision(env, base.id, input.title, actor, configs, objects);
+}
+
+async function computeMergePlan(
+  env: Env,
+  ids: string[],
+  resolutions: Record<string, string | null> = {},
+) {
+  if (ids.length === 0) throw new HTTPException(400, { message: "请至少选择一个待审批变更" });
+  const uniqueIds = [...new Set(ids)];
+  const [current, list] = await Promise.all([revision(env), workspaceChanges(env)]);
+  const numberMap = new Map(list.changes.map((c) => [c.id, c.number]));
+  const items = await Promise.all(uniqueIds.map((id) => changeRow(env, id)));
+  for (const item of items) {
+    if (item.state !== "pending") throw new HTTPException(409, { message: `变更 #${numberMap.get(item.id) ?? "?"} 不是待审批状态` });
+  }
+  // Order chronologically so earlier changes apply first
+  items.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id.localeCompare(b.id));
+
+  const workingFiles = configFiles(current);
+  const workingObjects: Record<string, ObjectMeta> = { ...current.objects };
+  const changedTextPaths = new Set<string>();
+  const allTouchedPaths = new Set<string>();
+  const conflictMap = new Map<string, MergeConflict>();
+
+  for (const item of items) {
+    const num = numberMap.get(item.id) ?? 0;
+    const after = await revision(env, item.revisionId);
+    const before = item.baseId ? await revision(env, item.baseId) : undefined;
+    const paths = changedPaths(before, after);
+
+    for (const path of paths) {
+      allTouchedPaths.add(path);
+      const isText = path in (before?.configs ?? {}) || path in after.configs || readable(path, before?.objects[path]) || readable(path, after.objects[path]) || path in workingFiles;
+      if (!isText) {
+        const beforeMeta = before?.objects[path];
+        const currentMeta = workingObjects[path];
+        const afterMeta = after.objects[path];
+        if (equalMeta(beforeMeta, currentMeta) || equalMeta(currentMeta, afterMeta)) {
+          if (afterMeta) workingObjects[path] = afterMeta;
+          else delete workingObjects[path];
+        } else {
+          conflictMap.set(path, {
+            path,
+            base: null,
+            current: null,
+            incoming: null,
+            merged: null,
+            reason: `二进制资源 ${path} 在当前线上版本与 #${num} 中均有改动`,
+          });
+        }
+        continue;
+      }
+
+      if (Object.hasOwn(resolutions, path)) {
+        const resolved = resolutions[path];
+        if (resolved === null) {
+          delete workingFiles[path];
+          delete workingObjects[path];
+        } else {
+          workingFiles[path] = resolved;
+        }
+        changedTextPaths.add(path);
+        conflictMap.delete(path);
+        continue;
+      }
+
+      const baseText = await readRevisionText(env, before, path);
+      const currentText = Object.hasOwn(workingFiles, path)
+        ? workingFiles[path]
+        : await readRevisionText(env, current, path);
+      const incomingText = await readRevisionText(env, after, path);
+
+      const merged = mergeFileContent(path, baseText, currentText, incomingText, {
+        current: current.version ? `当前线上 v${current.version}` : "当前线上版本",
+        incoming: `#${num} ${item.title}`,
+      });
+      if (!merged.ok) {
+        conflictMap.set(path, merged.conflict);
+      } else {
+        if (merged.content === null) {
+          delete workingFiles[path];
+          delete workingObjects[path];
+        } else {
+          workingFiles[path] = merged.content;
+        }
+        changedTextPaths.add(path);
+      }
+    }
+  }
+
+  for (const [path, resolved] of Object.entries(resolutions)) {
+    if (!allTouchedPaths.has(path)) continue;
+    if (resolved === null) {
+      delete workingFiles[path];
+      delete workingObjects[path];
+    } else {
+      workingFiles[path] = resolved;
+    }
+    changedTextPaths.add(path);
+    conflictMap.delete(path);
+  }
+
+  return {
+    current,
+    items: items.map((item) => ({ ...item, number: numberMap.get(item.id) ?? 0 })),
+    workingFiles,
+    workingObjects,
+    changedTextPaths,
+    allTouchedPaths: [...allTouchedPaths].sort(),
+    conflicts: [...conflictMap.values()],
+  };
+}
+
+export async function previewMergeWorkspaceChanges(env: Env, ids: string[], actor: string, canApprove: boolean) {
+  const plan = await computeMergePlan(env, ids);
+  const hasExternalSubmitter = plan.items.some((item) => item.submittedBy !== actor);
+  return {
+    targetBaseRevision: plan.current.id,
+    targetBaseVersion: plan.current.version,
+    changes: plan.items.map((item) => ({ id: item.id, number: item.number, title: item.title, submittedBy: item.submittedBy, baseVersion: item.baseVersion })),
+    files: plan.allTouchedPaths,
+    conflicts: plan.conflicts,
+    canMerge: canApprove && hasExternalSubmitter && plan.conflicts.length === 0,
+    selfOnlyError: !hasExternalSubmitter ? "不能仅合并自己提交的变更（提交人与审批人必须不同）" : null,
+  };
+}
+
+export async function mergeWorkspaceChanges(
+  env: Env,
+  input: { ids: string[]; bump: ReleaseBump; resolutions?: Record<string, string | null>; title?: string },
+  actor: string,
+) {
+  const resolutions = input.resolutions ?? {};
+  const plan = await computeMergePlan(env, input.ids, resolutions);
+  if (plan.conflicts.length > 0) {
+    throw new MergeConflictError("存在未解决的合并冲突", plan.current.id, plan.conflicts);
+  }
+
+  // Fast path: single up-to-date change with no manual resolutions
+  if (plan.items.length === 1 && plan.items[0]!.baseId === plan.current.id && Object.keys(resolutions).length === 0) {
+    return approveWorkspaceChange(env, plan.items[0]!.id, actor, input.bump);
+  }
+
+  const submitterItem = plan.items.find((item) => item.submittedBy !== actor);
+  if (!submitterItem) {
+    throw new HTTPException(409, { message: "提交人与审批人必须不同" });
+  }
+
+  const { current, workingFiles, workingObjects, changedTextPaths } = plan;
+  if (!workingFiles["servers/Lobby.json"] || !workingFiles["servers/Proxy.json"]) {
+    throw new HTTPException(400, { message: "Lobby 和 Proxy 不能删除" });
+  }
+  await loadAffectedTemplates(env, current, workingFiles, workingObjects);
+  const errors = validateSnapshot(workingFiles, Object.keys(workingObjects).filter((path) => !(path in workingFiles)));
+  if (errors.length) throw new HTTPException(400, { message: errors.join("\n") });
+  await normalizeManifests(env, workingFiles, workingObjects, current.configs["mods.json"]);
+
+  const configs: Record<string, unknown> = {};
+  for (const [path, body] of Object.entries(workingFiles)) if (!path.startsWith("files/")) configs[path] = JSON.parse(body);
+  for (const path of changedTextPaths) {
+    const body = workingFiles[path];
+    if (!path.startsWith("files/") || body === undefined) continue;
+    const bytes = Buffer.from(body), sha256 = createHash("sha256").update(bytes).digest("hex");
+    const object_key = `cas/sha256/${sha256.slice(0, 2)}/${sha256}.txt`;
+    await putCasText(env, object_key, body);
+    workingObjects[path] = { sha256, size: bytes.length, object_key };
+  }
+  for (const [path, meta] of Object.entries(workingObjects)) {
+    const old = current.objects[path];
+    if (path.startsWith("depend/") && !equalMeta(old, meta)) await requireCasObject(env, meta.object_key, meta.size);
+  }
+
+  const defaultTitle = plan.items.length === 1
+    ? plan.items[0]!.title
+    : `合并 ${plan.items.map((item) => `#${item.number}`).join("、")}`;
+  const mergeTitle = (input.title?.trim() || defaultTitle).slice(0, 120);
+
+  const { id: mergedId } = await storeRevision(env, current.id, mergeTitle, submitterItem.submittedBy, configs, workingObjects);
+  const approved = await approveWorkspaceChange(env, mergedId, actor, input.bump);
+  for (const item of plan.items) {
+    await closeWorkspaceChange(env, item.id, actor, true).catch(() => undefined);
+  }
+  return { ...approved, id: mergedId };
 }
 
 export async function approveWorkspaceChange(env: Env, id: string, actor: string, bump: ReleaseBump = "patch") {

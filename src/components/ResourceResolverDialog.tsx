@@ -205,7 +205,7 @@ export default function ResourceResolverDialog({ loader, gameVersion, onAdd, onC
                   onClick={() => void resolve(candidate)}
                   className={cn(
                     "flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors disabled:cursor-wait",
-                    active ? "bg-primary text-primary-foreground" : "enabled:hover:bg-accent",
+                    active ? "border border-selected-border bg-selected text-selected-foreground" : "border border-transparent enabled:hover:bg-accent",
                   )}
                 >
                   <span className="flex items-center justify-between gap-2">

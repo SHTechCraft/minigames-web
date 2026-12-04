@@ -11,7 +11,9 @@ import {
   Button,
   Card,
   CardHeader,
+  Checkbox,
   Collapsible,
+  Dialog,
   EmptyState,
   Field,
   Input,
@@ -25,7 +27,7 @@ import {
   cn,
   formatBytes,
 } from "../ui/index.tsx";
-import { FileCodeIcon, FolderIcon, LoaderIcon, PackageIcon, PlusIcon, TrashIcon } from "../ui/icons.tsx";
+import { ChevronRightIcon, FileCodeIcon, FolderIcon, FolderOpenIcon, LoaderIcon, PackageIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "../ui/icons.tsx";
 import PackDropzone from "../PackDropzone.tsx";
 import ResourceResolverDialog from "../ResourceResolverDialog.tsx";
 import WorldDropzone from "../WorldDropzone.tsx";
@@ -529,6 +531,30 @@ function Components({
   const entries = definition[kind] ?? [];
   const manifest = jsonFile<Manifest>(draft.files, `${kind}.json`);
   const label = kind === "mods" ? "模组" : "插件";
+  const [pickingLibrary, setPickingLibrary] = useState(false);
+
+  const existingIds = new Set(entries.map((entry) => entry.id));
+  const libraryCandidates = useMemo(() => {
+    const artifacts = manifest?.artifacts ?? {};
+    const grouped = new Map<string, string[]>();
+    for (const key of Object.keys(artifacts)) {
+      const slash = key.indexOf("/");
+      if (slash <= 0) continue;
+      const artifactId = key.slice(0, slash);
+      const artifactVer = key.slice(slash + 1);
+      if (existingIds.has(artifactId)) continue;
+      const list = grouped.get(artifactId) ?? [];
+      list.push(artifactVer);
+      grouped.set(artifactId, list);
+    }
+    return [...grouped.entries()]
+      .map(([artifactId, versions]) => ({
+        id: artifactId,
+        versions: versions.sort((a, b) => b.localeCompare(a, undefined, { numeric: true })),
+        exactMatch: versions.includes(definition.core.minecraft_version),
+      }))
+      .sort((a, b) => Number(b.exactMatch) - Number(a.exactMatch) || a.id.localeCompare(b.id));
+  }, [definition.core.minecraft_version, existingIds, manifest]);
 
   return (
     <Card className="min-w-0">
@@ -536,10 +562,16 @@ function Components({
         title={label}
         action={
           onResolve && (
-            <Button variant="solid" size="sm" onClick={() => onResolve(kind)}>
-              <PlusIcon className="size-3.5" />
-              <span>添加</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setPickingLibrary(true)}>
+                <PackageIcon className="size-3.5" />
+                <span>从资源库引入</span>
+              </Button>
+              <Button variant="solid" size="sm" onClick={() => onResolve(kind)}>
+                <PlusIcon className="size-3.5" />
+                <span>添加</span>
+              </Button>
+            </div>
           )
         }
       />
@@ -593,7 +625,127 @@ function Components({
       ) : (
         <EmptyState icon={<PackageIcon className="size-5" />} title={`暂无${label}`} />
       )}
+      {pickingLibrary && onResolve && (
+        <LibraryArtifactPickerDialog
+          label={label}
+          mcVersion={definition.core.minecraft_version}
+          candidates={libraryCandidates}
+          onPick={(picked) => {
+            update((next) => {
+              const target = (next[kind] ??= []);
+              for (const item of picked) {
+                if (!target.some((e) => e.id === item.id)) {
+                  target.push(item.version ? { id: item.id, version: item.version } : { id: item.id });
+                }
+              }
+            });
+            setPickingLibrary(false);
+          }}
+          onClose={() => setPickingLibrary(false)}
+        />
+      )}
     </Card>
+  );
+}
+
+function LibraryArtifactPickerDialog({
+  label,
+  mcVersion,
+  candidates,
+  onPick,
+  onClose,
+}: {
+  label: string;
+  mcVersion: string;
+  candidates: { id: string; versions: string[]; exactMatch: boolean }[];
+  onPick: (items: { id: string; version?: string }[]) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const filtered = candidates.filter((item) => item.id.toLowerCase().includes(query.trim().toLowerCase()));
+  const selectedCount = Object.keys(selected).length;
+
+  return (
+    <Dialog title={`从资源库引入${label}`} description={`当前子服版本：${mcVersion}`} size="md" onClose={onClose}>
+      <div className="grid gap-4">
+        <Input
+          aria-label={`搜索资源库${label}`}
+          placeholder={`搜索${label}名称…`}
+          value={query}
+          icon={<SearchIcon className="size-3.5" />}
+          onClear={() => setQuery("")}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="max-h-80 divide-y divide-border overflow-auto rounded-lg border border-border">
+          {filtered.length > 0 ? (
+            filtered.map((item) => {
+              const checked = Object.hasOwn(selected, item.id);
+              const chosenVersion = selected[item.id] ?? (item.exactMatch ? mcVersion : item.versions[0] ?? "");
+              return (
+                <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Checkbox
+                      aria-label={`选择 ${item.id}`}
+                      checked={checked}
+                      onCheckedChange={(value) => {
+                        setSelected((prev) => {
+                          const next = { ...prev };
+                          if (value) next[item.id] = chosenVersion;
+                          else delete next[item.id];
+                          return next;
+                        });
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-xs font-medium text-foreground">{item.id}</div>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {item.exactMatch && <Badge tone="positive">匹配 {mcVersion}</Badge>}
+                        <span className="font-mono text-[10px] text-muted-foreground">{item.versions.join(" / ")}</span>
+                      </div>
+                    </div>
+                  </div>
+                  {checked && item.versions.length > 1 && (
+                    <div className="w-28">
+                      <Select
+                        aria-label={`${item.id} 版本`}
+                        className="h-7 font-mono text-xs"
+                        value={chosenVersion}
+                        options={item.versions.map((v) => ({ value: v, label: v }))}
+                        onValueChange={(v) => setSelected((prev) => ({ ...prev, [item.id]: v }))}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          ) : (
+            <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+              {candidates.length === 0 ? `资源库中所有${label}均已引入` : `没有匹配的${label}`}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            variant="solid"
+            disabled={selectedCount === 0}
+            onClick={() =>
+              onPick(
+                Object.entries(selected).map(([id, ver]) => ({
+                  id,
+                  version: ver === mcVersion ? undefined : ver,
+                })),
+              )
+            }
+          >
+            引入已选（{selectedCount}）
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -693,7 +845,6 @@ function World({
               template.files.map((file) => (
                 <p className="font-mono text-xs break-all text-muted-foreground" key={file.target}>
                   {file.target} · {formatBytes(file.size)}
-                  {file.sha256 && <span title={file.sha256}> · {file.sha256.slice(0, 12)}</span>}
                 </p>
               ))
             ) : (
@@ -959,9 +1110,16 @@ function Files({
   const [selected, setSelected] = useState("");
   const [layer, setLayer] = useState(definition.files?.[0]?.source ?? id);
   const [name, setName] = useState("");
+  const [search, setSearch] = useState("");
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [confirm, setConfirm] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameTarget, setRenameTarget] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState("");
 
-  const entry = paths.flatMap((group) => group.entries).find((file) => file.path === selected);
+  const allEntries = useMemo(() => paths.flatMap((group) => group.entries.map((e) => ({ ...e, layerSource: group.layer.source, layerTarget: group.layer.target }))), [paths]);
+  const entry = allEntries.find((file) => file.path === selected);
   const included = !!entry && (definition.render_files ?? []).includes(entry.target);
   const textFile = !!entry && (draft.snapshot.attachments[entry.path]?.editable ?? Object.hasOwn(draft.files, entry.path));
   const newPath = `files/${layer}/${name.trim().replace(/^\/+/, "")}`;
@@ -979,51 +1137,147 @@ function Files({
     setName("");
   }
 
+  async function commitRename() {
+    if (!entry || !textFile || renameBusy) return;
+    const cleaned = renameTarget.trim().replace(/^\/+/, "");
+    const nextPath = `files/${entry.layerSource}/${cleaned}`;
+    if (!cleaned || !editablePath(nextPath)) {
+      setRenameError("路径格式不合法或不可编辑");
+      return;
+    }
+    if (nextPath === entry.path) {
+      setRenaming(false);
+      return;
+    }
+    const exists = Object.hasOwn(draft.files, nextPath) || (!!draft.snapshot.attachments[nextPath] && draft.changes[nextPath] !== null);
+    if (exists) {
+      setRenameError("目标路径已存在同名文件");
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      const content = Object.hasOwn(draft.files, entry.path)
+        ? draft.files[entry.path]
+        : (await draft.baseText(entry.path)) ?? "";
+      const prefix = entry.layerTarget && entry.layerTarget !== "." ? `${entry.layerTarget}/` : "";
+      const nextTarget = prefix + cleaned;
+      const nextRenderFiles = (definition.render_files ?? []).map((item) => (item === entry.target ? nextTarget : item));
+      save({ ...definition, render_files: nextRenderFiles }, { [nextPath]: content, [entry.path]: null });
+      setSelected(nextPath);
+      setRenaming(false);
+    } catch (cause) {
+      setRenameError(cause instanceof Error ? cause.message : "重命名失败");
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  const needle = search.trim().toLowerCase();
+
+  type TreeNode = {
+    name: string;
+    fullDir: string;
+    dirs: Map<string, TreeNode>;
+    files: { path: string; relative: string; target: string; fileName: string }[];
+  };
+
+  function buildTree(layerSource: string, entries: { path: string; relative: string; target: string }[]): TreeNode {
+    const root: TreeNode = { name: `${layerSource}/`, fullDir: `root:${layerSource}`, dirs: new Map(), files: [] };
+    for (const file of entries) {
+      if (needle && !file.relative.toLowerCase().includes(needle) && !file.target.toLowerCase().includes(needle)) continue;
+      const parts = file.relative.split("/");
+      let node = root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const segment = parts[i]!;
+        const key = `${node.fullDir}/${segment}`;
+        let child = node.dirs.get(segment);
+        if (!child) {
+          child = { name: segment, fullDir: key, dirs: new Map(), files: [] };
+          node.dirs.set(segment, child);
+        }
+        node = child;
+      }
+      node.files.push({ ...file, fileName: parts[parts.length - 1] ?? file.relative });
+    }
+    return root;
+  }
+
+  function renderTreeNode(node: TreeNode, depth: number): ReactNode {
+    const isExpanded = needle ? true : (expandedDirs[node.fullDir] ?? depth < 2);
+    const subDirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const subFiles = [...node.files].sort((a, b) => a.fileName.localeCompare(b.fileName));
+    if (subDirs.length === 0 && subFiles.length === 0 && depth > 0) return null;
+
+    return (
+      <div key={node.fullDir} className="space-y-0.5">
+        <button
+          type="button"
+          onClick={() => setExpandedDirs((prev) => ({ ...prev, [node.fullDir]: !isExpanded }))}
+          style={{ paddingLeft: `${depth * 12 + 6}px` }}
+          className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left font-mono text-xs text-foreground/85 transition-colors hover:bg-accent"
+        >
+          <ChevronRightIcon className={cn("size-3 shrink-0 text-muted-foreground transition-transform", isExpanded && "rotate-90")} />
+          {isExpanded ? <FolderOpenIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+          <span className="truncate font-medium">{node.name}</span>
+        </button>
+        {isExpanded && (
+          <div className="space-y-0.5">
+            {subDirs.map((child) => renderTreeNode(child, depth + 1))}
+            {subFiles.map((file) => {
+              const active = file.path === selected;
+              const changed = Object.hasOwn(draft.changes, file.path);
+              return (
+                <button
+                  type="button"
+                  key={file.path}
+                  aria-current={active ? "true" : undefined}
+                  title={file.target}
+                  style={{ paddingLeft: `${(depth + 1) * 12 + 10}px` }}
+                  onClick={() => {
+                    setSelected(file.path);
+                    setConfirm(false);
+                    setRenaming(false);
+                    setRenameError("");
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-1.5 rounded-md border py-1.5 pr-2 text-left font-mono text-xs transition-colors",
+                    active
+                      ? "border-selected-border bg-selected font-medium text-selected-foreground"
+                      : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <FileCodeIcon className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{file.fileName}</span>
+                  {changed && <span className="shrink-0 text-[10px]">●</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="grid min-w-0 gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
-      <Card className="flex min-w-0 flex-col gap-4 p-3">
+      <Card className="flex min-w-0 flex-col gap-3 p-3">
+        <Input
+          aria-label="搜索文件"
+          placeholder="搜索路径或文件名…"
+          value={search}
+          icon={<SearchIcon className="size-3.5" />}
+          onClear={() => setSearch("")}
+          onChange={(event) => setSearch(event.target.value)}
+          className="h-8 text-xs"
+        />
+
         <div className="max-h-[28rem] space-y-1 overflow-auto">
           {paths.length > 0 ? (
-            paths.map(({ layer: group, entries }, index) => (
-              <Collapsible
-                key={index}
-                defaultOpen
-                title={
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs">
-                    <FolderIcon className="size-3.5 text-muted-foreground" />
-                    <span>{group.source}/</span>
-                  </span>
-                }
-                meta={`${entries.length}`}
-              >
-                <div className="space-y-0.5 pl-2">
-                  {entries.map((file) => {
-                    const active = file.path === selected;
-                    const changed = Object.hasOwn(draft.changes, file.path);
-                    return (
-                      <button
-                        type="button"
-                        key={file.path}
-                        aria-current={active ? "true" : undefined}
-                        title={file.target}
-                        onClick={() => {
-                          setSelected(file.path);
-                          setConfirm(false);
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors",
-                          active ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                        )}
-                      >
-                        <FileCodeIcon className="size-3.5 shrink-0" />
-                        <span className="min-w-0 flex-1 truncate">{file.relative}</span>
-                        {changed && <span className="shrink-0 text-[10px]">●</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </Collapsible>
-            ))
+            paths.map(({ layer: group, entries }, index) => {
+              const tree = buildTree(group.source, entries);
+              return <div key={`${group.source}-${index}`}>{renderTreeNode(tree, 0)}</div>;
+            })
           ) : (
             <p className="px-2 py-3 text-xs text-muted-foreground">无文件</p>
           )}
@@ -1060,10 +1314,48 @@ function Files({
         {entry ? (
           <>
             <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-              <code className="min-w-0 break-all text-xs font-medium text-foreground">{entry.target}</code>
-              {canEdit && textFile && (
+              {renaming ? (
+                <form
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void commitRename();
+                  }}
+                >
+                  <Input
+                    autoFocus
+                    aria-label="新路径"
+                    className="h-8 min-w-48 flex-1 font-mono text-xs"
+                    value={renameTarget}
+                    onChange={(event) => setRenameTarget(event.target.value)}
+                    disabled={renameBusy}
+                  />
+                  <Button type="submit" size="xs" variant="solid" disabled={renameBusy}>
+                    {renameBusy ? "保存中…" : "确认修改"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={renameBusy}
+                    onClick={() => {
+                      setRenaming(false);
+                      setRenameError("");
+                    }}
+                  >
+                    取消
+                  </Button>
+                </form>
+              ) : (
+                <code className="min-w-0 break-all text-xs font-medium text-foreground">{entry.target}</code>
+              )}
+
+              {canEdit && textFile && !renaming && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground" title="渲染 ${变量} 模板">
+                  <label
+                    className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
+                    title="开启后，服务器启动时会自动替换该文件中的 ${变量} 占位符（如数据库连接信息、密钥等）"
+                  >
                     <Switch
                       checked={included}
                       onCheckedChange={(checked) => {
@@ -1074,8 +1366,22 @@ function Files({
                         });
                       }}
                     />
-                    <span>模板</span>
+                    <span>变量渲染</span>
                   </label>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="修改路径或文件名"
+                    title="修改路径或文件名"
+                    onClick={() => {
+                      setRenameTarget(entry.relative);
+                      setRenameError("");
+                      setRenaming(true);
+                      setConfirm(false);
+                    }}
+                  >
+                    <PencilIcon className="size-3.5" />
+                  </Button>
                   {confirm ? (
                     <>
                       <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>
@@ -1104,6 +1410,7 @@ function Files({
                 </div>
               )}
             </header>
+            {renameError && <Alert tone="danger" className="mb-3">{renameError}</Alert>}
             {textFile ? (
               <SelectedFile key={entry.path} draft={draft} path={entry.path} rendered={included} canEdit={canEdit} />
             ) : (

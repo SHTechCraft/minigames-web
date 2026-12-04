@@ -40,6 +40,9 @@
   --sidebar-accent-foreground: #09090b;
   --sidebar-border: #e4e4e7;
   --sidebar-ring: #09090b;
+  --selected-bg: #eef2ff;
+  --selected-fg: #3730a3;
+  --selected-border: #c7d2fe;
   --radius: 0.5rem;
   color-scheme: light;
 }
@@ -74,6 +77,9 @@
   --sidebar-accent-foreground: #fafafa;
   --sidebar-border: #27272a;
   --sidebar-ring: #d4d4d8;
+  --selected-bg: rgba(99, 102, 241, 0.16);
+  --selected-fg: #a5b4fc;
+  --selected-border: rgba(129, 140, 248, 0.32);
   color-scheme: dark;
 }
 
@@ -109,6 +115,9 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-selected: var(--selected-bg);
+  --color-selected-foreground: var(--selected-fg);
+  --color-selected-border: var(--selected-border);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);

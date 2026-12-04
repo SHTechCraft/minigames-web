@@ -483,7 +483,7 @@ export function Field({ label, hint, children, className }: { label: ReactNode; 
 
 const badgeTones = {
   neutral: "border border-border bg-secondary text-muted-foreground",
-  positive: "border border-transparent bg-primary text-primary-foreground",
+  positive: "border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300",
   warning: "border border-foreground/35 bg-background text-foreground",
   danger: "border border-foreground bg-foreground/10 text-foreground font-semibold",
 };
