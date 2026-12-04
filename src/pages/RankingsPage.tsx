@@ -90,7 +90,6 @@ export default function RankingsPage({ game = "bingo" }: { game?: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Bingo 排行榜</h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">按个人最佳通关用时排名，所有玩家均可查看</p>
         </div>
         <Button variant="outline" size="icon" aria-label="刷新" title="刷新" onClick={reload} disabled={refreshing}>
           <RefreshIcon className={cn("size-3.5", refreshing && "animate-[spin_0.8s_linear_infinite_reverse]")} />

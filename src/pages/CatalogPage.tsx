@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { defaultMinecraftVersion, findArtifactKey, findCoreKey, manifestKinds, version } from "../../shared/schema.ts";
 import type { Bundle, Manifest, ManifestKind, ResourceFile, ResourcePack, ResourcePacks, ServerDefinition } from "../../shared/schema.ts";
 import { packReferenceKey, readPackReference, type PackReference } from "../../shared/resource-pack-references.ts";
@@ -11,15 +11,15 @@ import {
   Badge,
   Button,
   Checkbox,
-  Collapsible,
   Dialog,
   EmptyState,
   Field,
   Input,
   Select,
   Tabs,
+  cn,
 } from "../components/ui/index.tsx";
-import { ArrowUpCircleIcon, ArrowUpRightIcon, PackageIcon, PlusIcon, SearchIcon, TrashIcon } from "../components/ui/icons.tsx";
+import { ArrowUpCircleIcon, ArrowUpRightIcon, ChevronRightIcon, PackageIcon, PlusIcon, SearchIcon, ServerIcon, TrashIcon } from "../components/ui/icons.tsx";
 import type { PageProps } from "../contracts.ts";
 import { jsonFile, jsonText } from "../store/draft.ts";
 import type { Draft } from "../store/draft.ts";
@@ -46,6 +46,7 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
   const [addVersion, setAddVersion] = useState<string>(defaultMinecraftVersion);
   const [addWorldId, setAddWorldId] = useState("");
   const [addPackName, setAddPackName] = useState("");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const { manifests, packs, references } = useMemo(() => {
     const manifests = Object.fromEntries(
@@ -164,60 +165,84 @@ export default function CatalogPage({ draft, navigate, canEdit }: PageProps) {
             <tbody className="divide-y divide-border">
               {rows.map(([key, resource]) => {
                 const users = references.get(`${segment}:${key}`) ?? [];
+                const rowKey = `${segment}:${key}`;
+                const isOpen = Boolean(expanded[rowKey]);
+                const toggleOpen = () => setExpanded((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
                 return (
-                  <tr key={key} className="align-top transition-colors hover:bg-accent/40">
-                    <td className="px-4 py-3 font-mono font-medium text-foreground">
-                      {label(key, resource)}
-                      {"legacy" in resource && <span className="mt-1 block font-sans text-xs text-muted-foreground">未登记</span>}
-                    </td>
-                    <td className="px-4 py-3">
-                      <ResourceSources resource={resource} />
-                    </td>
-                    <td className="px-4 py-3">
-                      {users.length ? (
-                        <Collapsible
-                          title={<span className="font-mono text-xs">{users.length} 个子服</span>}
-                          triggerClassName="py-0 text-xs font-normal"
-                          className="min-w-28"
-                        >
-                          <div className="flex flex-wrap gap-1.5">
-                            {users.map((id) => (
-                              <a
-                                key={id}
-                                className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground no-underline transition-colors hover:border-selected-border hover:bg-selected hover:text-selected-foreground"
-                                href={`/servers?server=${encodeURIComponent(id)}`}
-                                onClick={(event) => {
-                                  if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                                    event.preventDefault();
-                                    navigate(`/servers?server=${encodeURIComponent(id)}`);
-                                  }
-                                }}
-                              >
-                                {id}
-                              </a>
-                            ))}
-                          </div>
-                        </Collapsible>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">未引用</span>
-                      )}
-                    </td>
-                    {canEdit && (
-                      <td className="px-2 py-2 text-right">
-                        {!users.length && !("legacy" in resource) && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`移除 ${key}`}
-                            title="从资源库移除"
-                            onClick={() => remove(key)}
+                  <Fragment key={key}>
+                    <tr className="align-middle transition-colors hover:bg-accent/40">
+                      <td className="px-2.5 py-2 font-mono font-medium text-foreground">
+                        {users.length > 0 ? (
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            aria-label={isOpen ? `收起 ${label(key, resource)} 的引用子服` : `展开 ${label(key, resource)} 的引用子服`}
+                            onClick={toggleOpen}
+                            className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent"
                           >
-                            <TrashIcon className="size-3.5" />
-                          </Button>
+                            <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
+                            <span>
+                              {label(key, resource)}
+                              {"legacy" in resource && <span className="mt-0.5 block font-sans text-xs font-normal text-muted-foreground">未登记</span>}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-2 px-1.5 py-1">
+                            <ChevronRightIcon className="size-3.5 shrink-0 opacity-0" aria-hidden="true" />
+                            <span>
+                              {label(key, resource)}
+                              {"legacy" in resource && <span className="mt-0.5 block font-sans text-xs font-normal text-muted-foreground">未登记</span>}
+                            </span>
+                          </span>
                         )}
                       </td>
-                    )}
-                  </tr>
+                      <td className="px-4 py-3">
+                        <ResourceSources resource={resource} />
+                      </td>
+                      <td className="px-4 py-3">
+                        {users.length ? (
+                          <span className="font-mono text-xs text-muted-foreground">{users.length} 个子服</span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">未引用</span>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td className="px-2 py-2 text-right">
+                          {!users.length && !("legacy" in resource) && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`移除 ${key}`}
+                              title="从资源库移除"
+                              onClick={() => remove(key)}
+                            >
+                              <TrashIcon className="size-3.5" />
+                            </Button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                    {isOpen &&
+                      users.map((id) => (
+                        <tr key={`${key}:ref:${id}`} className="bg-surface/60 transition-colors hover:bg-accent/40">
+                          <td colSpan={canEdit ? 4 : 3} className="py-2 pl-[38px] pr-4">
+                            <a
+                              className="inline-flex items-center gap-1.5 font-mono text-xs text-foreground no-underline transition-colors hover:text-selected-foreground"
+                              href={`/servers?server=${encodeURIComponent(id)}`}
+                              onClick={(event) => {
+                                if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                                  event.preventDefault();
+                                  navigate(`/servers?server=${encodeURIComponent(id)}`);
+                                }
+                              }}
+                            >
+                              <ServerIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span>{id}</span>
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -374,40 +399,27 @@ function ResourceSources({ resource }: { resource: CatalogResource }) {
       </a>
     );
   }
-  return (
-    <ul className="space-y-1.5 text-xs">
-      {resource.files.map(({ target, source: delivery, origin: upstream }) => {
+  const sourceLabels: Record<string, string> = {
+    modrinth: "Modrinth",
+    hangar: "Hangar",
+    curseforge: "CurseForge",
+    spigot: "Spigot",
+    paper: "PaperMC",
+    fabric: "Fabric",
+    url: "外部链接",
+    file: "私有存储",
+    oss: "私有存储",
+  };
+  const labels = [
+    ...new Set(
+      resource.files.map(({ source: delivery, origin: upstream }) => {
         const source = upstream ?? delivery;
-        const origin =
-          "url" in source
-            ? source.url
-            : "path" in source
-              ? source.path
-              : "key" in source
-                ? source.key
-                : "project" in source
-                  ? source.project
-                  : "project_id" in source
-                    ? source.project_id
-                    : "resource_id" in source
-                      ? source.resource_id
-                      : "";
-        return (
-          <li key={target} className="break-all font-mono">
-            <span className="text-foreground">{target}</span>
-            <span className="block text-[11px] text-muted-foreground">
-              {source.type === "file" && !upstream
-                ? "私有存储"
-                : source.type === "oss"
-                  ? "私有存储"
-                  : source.type.replace(/_latest$/, "")}
-              {source.type !== "file" && source.type !== "oss" && origin ? ` · ${origin}` : ""}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
-  );
+        const normalized = source.type.replace(/_latest$/, "");
+        return sourceLabels[normalized] ?? normalized;
+      }),
+    ),
+  ];
+  return <span className="text-xs text-muted-foreground">{labels.join(" · ") || "—"}</span>;
 }
 
 function UpgradeDialog({ draft, manifests, onClose }: { draft: Draft; manifests: Keys; onClose: () => void }) {

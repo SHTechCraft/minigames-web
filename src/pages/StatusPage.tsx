@@ -41,9 +41,6 @@ export default function StatusPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">服务器状态</h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {data?.captured_at ? `最近上报：${formatTime(data.captured_at)}` : "等待服务器状态上报"}
-          </p>
         </div>
         <Button variant="outline" size="icon" aria-label="刷新" title="刷新" onClick={reload} disabled={refreshing}>
           <RefreshIcon className={cn("size-3.5", refreshing && "animate-[spin_0.8s_linear_infinite_reverse]")} />

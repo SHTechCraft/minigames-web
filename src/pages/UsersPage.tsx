@@ -88,13 +88,12 @@ export default function UsersPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">用户管理</h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">管理已注册账号的面板查看、编辑与审批权限</p>
         </div>
         <div className="flex items-center gap-2">
           <div className="w-56">
             <Input
               aria-label="搜索用户"
-              placeholder="搜索 MUA / SHTechCraft ID"
+              placeholder="搜索"
               value={query}
               icon={<SearchIcon className="size-3.5" />}
               onClear={() => setQuery("")}
