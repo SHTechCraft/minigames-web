@@ -98,7 +98,7 @@ describe("rolling login sessions", () => {
 describe("database workspace permissions", () => {
   const draft = { revision: id, title: "New configuration", changes: { "servers/Lobby.json": "{}" } };
 
-  it("lets an MUA viewer read but never submit, upload, approve or dispatch a production update", async () => {
+  it("lets an MUA viewer read but never submit, upload or approve changes", async () => {
     access(true);
     mocks.snapshot.mockResolvedValue({ revision: id, version: "1.0.0", files: {}, attachments: {} });
     expect((await request("/api/snapshot")).status).toBe(200);
@@ -114,10 +114,14 @@ describe("database workspace permissions", () => {
       [`/api/changes/${id}/approve`, {}],
       [`/api/changes/${id}/rollback`, { revision: id }],
       ["/api/assets/uploads/presign", {}],
-      ["/api/runtime/prod/update", { expected_revision: id }],
     ] as const) expect((await request(path, body)).status, path).toBe(403);
     expect(mocks.submit).not.toHaveBeenCalled();
     expect(mocks.approve).not.toHaveBeenCalled();
+  });
+
+  it("does not let even an approver apply a release from the website", async () => {
+    access(true, false, true);
+    expect((await request("/api/runtime/prod/update", { expected_revision: id })).status).toBe(404);
   });
 
   it("returns a compatibility error instead of 502 for the pasted Sodium URL on Paper", async () => {

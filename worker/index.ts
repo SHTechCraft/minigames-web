@@ -93,7 +93,6 @@ app.post("/api/resolver/resolve", requirePermission("canEdit"), async (c) => {
 app.post("/api/resolver/upgrade", requirePermission("canEdit"), async (c) => c.json(await checkUpgrades(upgradeSchema.parse(await c.req.json()), c.env)));
 app.use("/api/assets/*", requirePermission("canEdit"));
 app.route("/api/assets", assets);
-app.post("/api/runtime/prod/update", requirePermission("canApprove"));
 app.route("/api/runtime", runtime);
 
 app.notFound((c) => c.json({ error: "接口不存在" }, 404));

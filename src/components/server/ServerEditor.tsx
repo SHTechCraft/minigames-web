@@ -38,7 +38,7 @@ type Props = {
   draft: Draft;
   actions: ReactNode;
   readOnly?: boolean;
-  runtime?: { state?: string; online: number };
+  runtime?: { state?: string; stale: boolean };
 };
 type Tab = "runtime" | "components" | "world" | "lobby" | "files";
 const copy = <T,>(value: T): T => structuredClone(value);
@@ -152,9 +152,9 @@ export default function ServerEditor({ id, definition, draft, actions, readOnly 
             {definition.core.kind} {definition.core.minecraft_version} · Java {definition.core.java}
           </Badge>
           {runtime?.state && (
-            <Badge tone={runtime.state === "ready" ? "positive" : "neutral"}>
+            <Badge tone={runtime.stale ? "warning" : runtime.state === "ready" ? "positive" : "neutral"}>
+              {runtime.stale && "数据已过期 · "}
               {stateLabels[runtime.state] ?? runtime.state}
-              {runtime.online > 0 && ` · ${runtime.online} 人`}
             </Badge>
           )}
           {readOnly && <Badge tone="warning">只读</Badge>}

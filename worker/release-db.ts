@@ -32,22 +32,6 @@ export function releaseClient(env: ReleaseViewerEnv, role: ReleaseRole) {
   return new Client({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 5000, statement_timeout: 4500 });
 }
 
-
-export async function productionTarget(env: ReleaseViewerEnv): Promise<string | null | undefined> {
-  if (!hasReleaseViewer(env)) return undefined;
-  let client: Client | undefined;
-  try {
-    client = releaseClient(env, "VIEW");
-    await client.connect();
-    const result = await client.query<{ revision: unknown }>("SELECT release.prod_target()::text AS revision");
-    return z.uuid().nullable().parse(result.rows[0]?.revision);
-  } catch {
-    return undefined;
-  } finally {
-    await client?.end().catch(() => undefined);
-  }
-}
-
 const releaseVersionsSchema = z.strictObject({
   target_revision: z.uuid().nullable(),
   target_version: z.string().regex(/^\d+\.\d+\.\d+$/).nullable(),

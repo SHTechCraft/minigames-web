@@ -24,11 +24,6 @@ export type Bindings = SchedulerReleaseEnv & {
   S3_SIGNER_BASE_URL?: string;
   S3_SIGNER_API_KEY?: string;
   S3_SIGNER_PROFILE?: string;
-  HOST_AGENT_URL?: string;
-  HOST_AGENT_TOKEN?: string;
-  CF_ACCESS_CLIENT_ID?: string;
-  CF_ACCESS_CLIENT_SECRET?: string;
-  TELEMETRY_DATABASE_URL?: string;
 };
 
 const sessionSchema = z.object({

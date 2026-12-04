@@ -6,6 +6,7 @@ import { z } from "zod";
 import { manifestKinds, manifestSchema } from "../shared/schema.ts";
 import { presignReleaseObject, type OssUploadEnv } from "./oss-upload.ts";
 import { releaseClient, releaseConnection, type ReleaseViewerEnv } from "./release-db.ts";
+import { storeTelemetry } from "./telemetry.ts";
 
 export type SchedulerReleaseEnv = ReleaseViewerEnv & OssUploadEnv & {
   SCHEDULER_API_KEY?: string;
@@ -13,6 +14,7 @@ export type SchedulerReleaseEnv = ReleaseViewerEnv & OssUploadEnv & {
   SCHEDULER_POSTGRES_SSH_URL?: string;
   SCHEDULER_POSTGRES_SSH_HOST_KEY?: string;
   SCHEDULER_POSTGRES_SSH_PRIVATE_KEY?: string;
+  TELEMETRY_DATABASE_URL?: string;
   SECRET_SALT?: string;
 };
 
@@ -122,4 +124,9 @@ schedulerRelease.post("/downloads", bodyLimit({ maxSize: 64 * 1024, onError: (c)
   const entries = await Promise.all(objects.map(async ([path, object]) =>
     [path, (await presignReleaseObject(c.env, object.object_key)).url] as const));
   return c.json({ urls: Object.fromEntries(entries) });
+});
+
+schedulerRelease.post("/telemetry", bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: "Request too large" }, 413) }), async (c) => {
+  await storeTelemetry(c.env, await c.req.json());
+  return c.body(null, 204);
 });

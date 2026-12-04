@@ -35,18 +35,17 @@ MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小
 |---|---|
 | `admin.view` | 读取配置、运行状态及变更 |
 | `admin.server` | 查看、编辑、提交候选，可关闭自己的候选 |
-| `admin.superadmin` | 查看、批准或关闭变更，可触发已批准版本的生产更新；不能批准自己提交的候选 |
+| `admin.superadmin` | 查看、批准或关闭变更；不能批准自己提交的候选 |
 
-部署前在独立身份库执行 `ops/identity/setup.sql`。Web 的 `SECRET_SALT` 必须与生产大厅插件实际使用的值一致；保持现有 `/secret` 逻辑。玩家绑定不使用 Host Agent。
+部署前在独立身份库执行 `ops/identity/setup.sql`。Web 的 `SECRET_SALT` 必须与生产大厅插件实际使用的值一致。
 
 ## 部署到国内服务器
 
-1. 配置服务器网络：网站需出站访问启用的登录提供方、PostgreSQL、OSS 和资源上游。实时状态或从 Web 触发生产更新才需要 Host Agent。
+1. 配置服务器网络：网站需出站访问启用的登录提供方、PostgreSQL、OSS 和资源上游。游戏机只向网站发起发布和遥测请求。
 2. 在网站服务的 `.env` 或服务管理器密钥中设置 `PUBLIC_ORIGIN=https://<面板域名>`、`HOST=127.0.0.1`、`PORT=3000` 和登录凭据。不要给密钥加 `VITE_` 前缀。
 3. `pnpm install --frozen-lockfile && pnpm build` 后以非 root 账户运行 `pnpm start`，进程工作目录是项目根目录。用 Nginx / Caddy 终止 HTTPS 并反代 `127.0.0.1:3000`；面板只信任显式 `PUBLIC_ORIGIN`，不以客户端提供的反代头确定 OAuth 回调或 Cookie 安全属性。
-4. 若启用实时状态、日志或从 Web 触发生产更新，通过专网或受认证的 HTTPS 反代连接游戏宿主机的 `host-agent`，仅在服务端配置 `HOST_AGENT_URL` 和 `HOST_AGENT_TOKEN`。不要公开调度器控制端口。未配置时仍可通过 Web 审批，再在游戏内执行 `/network update`。
-5. 如需离线仍能看数据，按 [`ops/telemetry/README.md`](ops/telemetry/README.md) 建独立归档库与三种账号。网站只配置读账号的 `TELEMETRY_DATABASE_URL`；collector 在游戏宿主机使用写账号。宿主机离线只读取最后归档，不启停服务。
-6. 上传凭据只注入 Web 后端；浏览器使用后端签发的短时 URL 直接向 OSS 上传，不经过 Web 转发。下方列出存储和短链的配置。
+4. 按 [`ops/telemetry/README.md`](ops/telemetry/README.md) 初始化或升级遥测数据库。Web 使用 `TELEMETRY_DATABASE_URL`；Scheduler 用已有机器密钥主动上报状态和过滤后的日志，不需新增游戏机配置或入站端口。
+5. 上传凭据只注入 Web 后端；浏览器使用后端签发的短时 URL 直接向 OSS 上传，不经过 Web 转发。下方列出存储和短链的配置。
 
 生产游戏库迁移按 `shtechcraft-minigames/README.md` 的「托管 PostgreSQL 与迁移」执行。现有插件使用多个固定库名，云连接 URL 由宿主机的可信 PostgreSQL TLS 代理使用；网站读账号不得复用生产游戏库 URL。
 
@@ -79,7 +78,7 @@ PostgreSQL 保存不可变候选、审批记录和已批准目标。Scheduler �
 2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。设置至少 32 字符的 `SCHEDULER_API_KEY`、游戏宿主机回环地址的 `SCHEDULER_POSTGRES_URL`（例如 `postgresql://游戏账号:密码@127.0.0.1:15432/postgres?sslmode=disable`）以及 `OSS_CAS_*`。需要 Scheduler 自行启动 SSH 隧道时，同时填 `SCHEDULER_POSTGRES_SSH_URL`（如 `ssh://minigames-tunnel@db.example.org:2222`）、`SCHEDULER_POSTGRES_SSH_HOST_KEY`（已核对的 `ssh-ed25519 公钥`，不带主机名或注释）、`SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`（专用免口令 OpenSSH 私钥，`base64 < 私钥文件 | tr -d '\n'`）。远端 SSH 账号只准将流量转发到 `127.0.0.1:10864`。这些凭据由 Web 的机器接口下发，不进入网页配置快照。
 3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
 4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。Web 默认末位加一，也可选中位或首位加一，较低位归零。提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
-5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY`（也可用 `SCHEDULER_WEB_KEY_FILE`，权限 `0600`），密钥内容与 `SCHEDULER_API_KEY` 相同。使用支持内置隧道的 Scheduler 包和上面的 SSH 配置时，`minigames-start` 会用游戏账号开隧道、拉取已批准版本，无需 root 或游戏仓脚本。游戏内 `/network update` 与已连接 Host Agent 的更新入口仍只应用已批准版本，等待空服后切换。
+5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY`（也可用 `SCHEDULER_WEB_KEY_FILE`，权限 `0600`），密钥内容与 `SCHEDULER_API_KEY` 相同。使用支持内置隧道的 Scheduler 包和上面的 SSH 配置时，`minigames-start` 会用游戏账号开隧道、拉取已批准版本，无需 root 或游戏仓脚本。审批只改发布目标；游戏内 `/network update` 等待空服后应用已批准版本。
 
 资源库分别保存上游来源和发布用的 OSS 快照地址。旧快照未记录来源时，使用迁移前的原始清单生成只修改来源的草稿；不会重新上传或替换任何 JAR：
 

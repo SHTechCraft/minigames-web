@@ -102,25 +102,25 @@ export default function ServersPage({ draft, navigate, search, canEdit }: PagePr
           </span>
           {runtime?.state && (
             <span
-              title={stateLabels[runtime.state] ?? runtime.state}
+              title={`${runtime.stale ? "数据已过期 · " : ""}${stateLabels[runtime.state] ?? runtime.state}`}
               className={cn(
                 "inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums",
                 active ? "text-primary-foreground/80" : "text-muted-foreground",
               )}
             >
-              {runtime.online > 0 && runtime.online}
+              {runtime.stale && "过期"}
               <span
                 className={cn(
                   "size-1.5 rounded-full",
-                  runtime.state === "ready"
-                    ? active
-                      ? "bg-primary-foreground"
-                      : "bg-foreground"
-                    : runtime.state === "starting" || runtime.state === "stopping"
-                      ? cn("animate-pulse border", active ? "border-primary-foreground" : "border-foreground")
-                      : active
-                        ? "bg-primary-foreground/35"
-                        : "bg-muted-foreground/40",
+                  runtime.stale
+                    ? active ? "bg-primary-foreground/35" : "bg-muted-foreground/40"
+                    : runtime.state === "ready"
+                      ? active ? "bg-primary-foreground" : "bg-foreground"
+                      : runtime.state === "starting" || runtime.state === "stopping"
+                        ? cn("animate-pulse border", active ? "border-primary-foreground" : "border-foreground")
+                        : active
+                          ? "bg-primary-foreground/35"
+                          : "bg-muted-foreground/40",
                 )}
               />
             </span>

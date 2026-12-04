@@ -3,33 +3,27 @@ import { useApi } from "../api.ts";
 import { Alert, Badge, Dialog } from "./ui/index.tsx";
 import { LoaderIcon } from "./ui/icons.tsx";
 
-export type ArchivedStatus = {
-  captured_at: string;
-  revision?: string | null;
-  player_count: number | null;
-  servers: { server_id: string; state: string }[];
-};
-type LogResult = { output?: string; logs?: string; lines?: string[]; archived?: boolean; captured_at?: string };
+type LogResult = { lines: string[]; captured_at: string; stale: boolean };
 
 function CaptureTime({ value }: { value: string }) {
   return (
-    <time className="font-mono" dateTime={value}>
+    <time className="font-mono" dateTime={value} title={value}>
       {new Date(value).toLocaleString("zh-CN")}
     </time>
   );
 }
 
-export function ArchiveBadge({ value }: { value: string }) {
+export function TelemetryBadge({ value, stale }: { value: string; stale: boolean }) {
   return (
-    <Badge tone="neutral">
-      离线快照 · <CaptureTime value={value} />
+    <Badge tone={stale ? "warning" : "neutral"}>
+      {stale ? "数据已过期" : "最近上报"} · <CaptureTime value={value} />
     </Badge>
   );
 }
 
 export function RuntimeLogs({ server, close }: { server: string; close: () => void }) {
   const result = useApi<LogResult>(`/api/runtime/prod/servers/${encodeURIComponent(server)}/logs?lines=200`, 10000);
-  const text = result.data?.lines?.join("\n") ?? result.data?.logs ?? result.data?.output ?? "";
+  const text = result.data?.lines.join("\n") ?? "";
   const output = useRef<HTMLPreElement>(null);
   const pinned = useRef(true);
 
@@ -41,7 +35,7 @@ export function RuntimeLogs({ server, close }: { server: string; close: () => vo
   return (
     <Dialog title={`${server} 日志`} size="lg" onClose={close}>
       <div className="space-y-3">
-        {result.data?.archived && result.data.captured_at && <ArchiveBadge value={result.data.captured_at} />}
+        {result.data && <TelemetryBadge value={result.data.captured_at} stale={result.data.stale} />}
         {result.loading && (
           <div role="status" className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
             <LoaderIcon className="size-3.5" />

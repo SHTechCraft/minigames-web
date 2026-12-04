@@ -98,11 +98,10 @@ describe("Hono session boundary", () => {
     expect((await app.request(origin + "/api/auth/unlink/player", { ...mutation, headers: { Origin: "https://foreign.test" } }, oauth)).status).toBe(403);
   });
 
-  it("enables /secret binding with a configured salt and no host agent", async () => {
+  it("enables player binding only with a configured /secret salt", async () => {
     const api = "https://panel.test/api";
     const binding = (env: Record<string, string>) => app.request(`${api}/session`, {}, { ...oauth, ...env }).then((res) => res.json());
     expect(await binding({ SECRET_SALT: "short" })).toMatchObject({ playerBindConfigured: false });
-    expect(await binding({ HOST_AGENT_URL: "https://unused.test", HOST_AGENT_TOKEN: "legacy" })).toMatchObject({ playerBindConfigured: false });
     expect(await binding({ SECRET_SALT: privateSalt })).toMatchObject({ playerBindConfigured: true });
     const mutation = { method: "POST", headers: { Origin: "https://panel.test" } };
     expect((await app.request(`${api}/auth/link/player`, mutation, oauth)).status).toBe(401);
@@ -158,26 +157,10 @@ describe("Hono session boundary", () => {
 });
 
 describe("runtime boundary", () => {
-  it("keeps status available and refuses mutations without the host agent", async () => {
+  it("keeps status available without samples and has no web update route", async () => {
     const status = await runtime.request("https://panel.test/prod/status", {}, {});
-    expect(await status.json()).toEqual({ connected: false, release_ready: false, target_revision: null, target_version: null, applied_version: null });
-    const body = JSON.stringify({ expected_revision: "11111111-1111-4111-8111-111111111111" });
-    expect((await runtime.request("https://panel.test/prod/update", { method: "POST", body }, {})).status).toBe(503);
+    expect(await status.json()).toEqual({ target_revision: null, target_version: null, applied_revision: null, applied_version: null });
+    expect((await runtime.request("https://panel.test/prod/update", { method: "POST" }, {})).status).toBe(404);
     expect((await runtime.request("https://panel.test/dev/status", {}, {})).status).toBe(404);
-  });
-
-  it("uses the configured service identity and keeps query encoding intact", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"lines":["test"]}'));
-    try {
-      const response = await runtime.request("https://panel.test/prod/servers/Lobby/logs?lines=25", {}, {
-        HOST_AGENT_URL: "https://host.test", HOST_AGENT_TOKEN: "test-agent-token",
-        CF_ACCESS_CLIENT_ID: "test-access-id", CF_ACCESS_CLIENT_SECRET: "test-access-secret",
-      });
-      expect(await response.json()).toEqual({ lines: ["test"] });
-      const [url, init] = fetch.mock.calls[0]!;
-      expect(String(url)).toBe("https://host.test/v1/prod/servers/Lobby/logs?lines=25");
-      expect(new Headers(init?.headers).get("CF-Access-Client-Id")).toBe("test-access-id");
-      expect(init?.redirect).toBe("error");
-    } finally { fetch.mockRestore(); }
   });
 });

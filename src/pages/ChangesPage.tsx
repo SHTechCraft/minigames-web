@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import { api, commonError, useApi } from "../api";
 import type { PageProps } from "../contracts";
 import { Alert, Badge, Button, Card, Diff, EmptyState, Dialog, Select, cn, formatTime } from "../components/ui/index.tsx";
-import { ChevronRightIcon, FileCodeIcon, LoaderIcon, RefreshIcon } from "../components/ui/icons.tsx";
-import { ArchiveBadge, type ArchivedStatus } from "../components/RuntimeLogs";
+import { ChevronRightIcon, FileCodeIcon, LoaderIcon } from "../components/ui/icons.tsx";
+import { TelemetryBadge } from "../components/RuntimeLogs";
 import { nextReleaseVersion, type ReleaseBump } from "../../shared/release-version";
 
 type Change = {
@@ -26,17 +26,20 @@ type Detail = Change & {
 };
 type FileDiff = { before: string | null; after: string | null };
 type Prod = {
-  connected: boolean;
-  release_ready?: boolean;
-  target_version?: string | null;
-  applied_version?: string | null;
-  target_revision?: string | null;
-  applied_revision?: string | null;
-  players?: unknown[];
-  update?: { phase?: string; message?: string; completed?: number; total?: number } | null;
-  archive?: ArchivedStatus;
+  target_version: string | null;
+  applied_version: string | null;
+  target_revision: string | null;
+  applied_revision: string | null;
+  telemetry?: {
+    captured_at: string;
+    revision: string | null;
+    player_count: number;
+    servers: { server_id: string; state: string }[];
+    update: { phase: string; completed?: number; total?: number } | null;
+    stale: boolean;
+  };
 };
-type Confirm = { title: string; action: "approve" | "close" | "rollback" | "update"; body: unknown; path: string };
+type Confirm = { title: string; action: "approve" | "close" | "rollback"; body: unknown; path: string };
 
 const phaseLabels: Record<string, string> = {
   queued: "排队中",
@@ -103,16 +106,12 @@ export default function ChangesPage({
     setError("");
     try {
       const result = await api<{ id?: string }>(path, body);
-      if (action === "update") {
+      list.reload();
+      if (action === "rollback" && result.id) navigate(`/changes?change=${result.id}`);
+      else setDetailGeneration((value) => value + 1);
+      if (action === "approve") {
         prod.reload();
-      } else {
-        list.reload();
-        if (action === "rollback" && result.id) navigate(`/changes?change=${result.id}`);
-        else setDetailGeneration((value) => value + 1);
-        if (action === "approve") {
-          prod.reload();
-          refresh?.();
-        }
+        refresh?.();
       }
     } catch (cause) {
       setError(commonError(cause));
@@ -123,20 +122,13 @@ export default function ChangesPage({
   }
 
   const status = prod.data;
+  const telemetry = status?.telemetry;
   const target = status?.target_version;
   const targetRevision = status?.target_revision;
-  const phase = status?.update?.phase;
+  const phase = telemetry?.update?.phase;
   const runningUpdate = phase === "queued" || phase === "running" || phase === "waiting";
   const outdated = !!targetRevision && targetRevision !== status?.applied_revision;
-  const canUpdate =
-    canApprove &&
-    status?.connected &&
-    status.release_ready &&
-    !!targetRevision &&
-    !!target &&
-    !runningUpdate &&
-    (outdated || phase === "partial" || phase === "failed");
-  const progress = status?.update?.total ? `${status.update.completed ?? 0}/${status.update.total}` : "";
+  const progress = telemetry?.update?.total ? `${telemetry.update.completed ?? 0}/${telemetry.update.total}` : "";
   const shown = detail && detail.id === selected ? detail : undefined;
 
   return (
@@ -144,7 +136,7 @@ export default function ChangesPage({
       <Card className="flex flex-wrap items-center justify-between gap-3 py-3.5">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
           <span className="inline-flex items-center gap-2 text-sm font-semibold">
-            <span className={cn("size-2 rounded-full", status?.connected ? "bg-foreground" : "border border-muted-foreground")} />
+            <span className={cn("size-2 rounded-full", telemetry && !telemetry.stale ? "bg-foreground" : "border border-muted-foreground")} />
             生产服
           </span>
           {prod.loading ? (
@@ -152,56 +144,33 @@ export default function ChangesPage({
           ) : (
             <>
               <span className="text-muted-foreground">
-                运行 <code className="text-foreground">{status?.applied_version ? `v${status.applied_version}` : "—"}</code>
+                {telemetry?.stale ? "上次运行" : "运行"} <code className="text-foreground">{status?.applied_version ? `v${status.applied_version}` : "—"}</code>
               </span>
               <span className="text-muted-foreground">
                 目标 <code className="text-foreground">{target ? `v${target}` : "—"}</code>
-                {status?.connected && outdated && !runningUpdate && <span className="ml-1.5">（待更新）</span>}
+                {telemetry && !telemetry.stale && outdated && !runningUpdate && <span className="ml-1.5">（待更新）</span>}
               </span>
-              {status?.connected ? (
+              {telemetry ? (
                 <>
                   <span className="text-muted-foreground">
-                    在线 <code className="text-foreground">{status.players?.length ?? 0}</code>
+                    {telemetry.stale ? "上次在线" : "在线"} <code className="text-foreground">{telemetry.player_count}</code>
                   </span>
+                  <TelemetryBadge value={telemetry.captured_at} stale={telemetry.stale} />
                   {phase && phase !== "none" && (
-                    <Badge tone={phase === "complete" ? "neutral" : phase === "failed" || phase === "partial" ? "danger" : "warning"}>
-                      {runningUpdate && <LoaderIcon className="size-3" />}
-                      {phaseLabels[phase] ?? phase}
+                    <Badge tone={telemetry.stale || phase === "complete" ? "neutral" : phase === "failed" || phase === "partial" ? "danger" : "warning"}>
+                      {runningUpdate && !telemetry.stale && <LoaderIcon className="size-3" />}
+                      {telemetry.stale && "上次："}{phaseLabels[phase] ?? phase}
                       {runningUpdate && progress && ` ${progress}`}
                     </Badge>
                   )}
                 </>
               ) : (
-                <>
-                  <span className="text-muted-foreground">未连接</span>
-                  {status?.archive && <ArchiveBadge value={status.archive.captured_at} />}
-                </>
+                <span className="text-muted-foreground">无上报</span>
               )}
             </>
           )}
         </div>
-        {canUpdate && (
-          <Button
-            variant="solid"
-            size="sm"
-            disabled={busy}
-            onClick={() =>
-              setConfirm({
-                title: `将 v${target} 应用到生产服？`,
-                action: "update",
-                path: "/api/runtime/prod/update",
-                body: { expected_revision: targetRevision },
-              })
-            }
-          >
-            <RefreshIcon className="size-3.5" />
-            {phase === "partial" || phase === "failed" ? "重试更新" : "更新生产服"}
-          </Button>
-        )}
       </Card>
-      {status?.connected && (phase === "failed" || phase === "partial") && status.update?.message && (
-        <Alert tone="danger">{status.update.message}</Alert>
-      )}
 
       {error && !confirm && <Alert tone="danger">{error}</Alert>}
 
