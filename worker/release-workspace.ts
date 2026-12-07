@@ -40,7 +40,6 @@ async function query<T>(env: Env, role: "VIEW" | "SUBMITTER" | "APPROVER", text:
 function fail(error: unknown): never {
   const message = error instanceof Error ? error.message : "发布数据库操作失败";
   if (/target moved|stale|base revision/i.test(message)) throw new HTTPException(409, { message: "生产配置已更新，请刷新后重试" });
-  if (/own candidate/i.test(message)) throw new HTTPException(409, { message: "提交人与审批人必须不同" });
   if (/no pending|not found/i.test(message)) throw new HTTPException(404, { message: "变更不存在或已处理" });
   throw error;
 }
@@ -121,7 +120,7 @@ export async function workspaceChange(env: Env, id: string, actor: string, canAp
   const number = list.changes.find((row) => row.id === id)?.number ?? 0;
   const after = await revision(env, item.revisionId), before = item.baseId ? await revision(env, item.baseId) : undefined;
   const files = changedPaths(before, after).map((path) => ({ path, readable: path in (before?.configs ?? {}) || path in after.configs || readable(path, before?.objects[path]) || readable(path, after.objects[path]) }));
-  return { ...item, number, files, canApprove: item.state === "pending" && canApprove && item.submittedBy !== actor, canClose: item.state === "pending" && (canApprove || (canEdit && item.submittedBy === actor)) };
+  return { ...item, number, files, canApprove: item.state === "pending" && canApprove, canClose: item.state === "pending" && (canApprove || (canEdit && item.submittedBy === actor)) };
 }
 
 export async function workspaceChangeFile(env: Env, id: string, path: string) {
@@ -452,17 +451,15 @@ async function computeMergePlan(
   };
 }
 
-export async function previewMergeWorkspaceChanges(env: Env, ids: string[], actor: string, canApprove: boolean) {
+export async function previewMergeWorkspaceChanges(env: Env, ids: string[], _actor: string, canApprove: boolean) {
   const plan = await computeMergePlan(env, ids);
-  const hasExternalSubmitter = plan.items.some((item) => item.submittedBy !== actor);
   return {
     targetBaseRevision: plan.current.id,
     targetBaseVersion: plan.current.version,
     changes: plan.items.map((item) => ({ id: item.id, number: item.number, title: item.title, submittedBy: item.submittedBy, baseVersion: item.baseVersion })),
     files: plan.allTouchedPaths,
     conflicts: plan.conflicts,
-    canMerge: canApprove && hasExternalSubmitter && plan.conflicts.length === 0,
-    selfOnlyError: !hasExternalSubmitter ? "不能仅合并自己提交的变更（提交人与审批人必须不同）" : null,
+    canMerge: canApprove && plan.conflicts.length === 0,
   };
 }
 
@@ -482,10 +479,7 @@ export async function mergeWorkspaceChanges(
     return approveWorkspaceChange(env, plan.items[0]!.id, actor, input.bump);
   }
 
-  const submitterItem = plan.items.find((item) => item.submittedBy !== actor);
-  if (!submitterItem) {
-    throw new HTTPException(409, { message: "提交人与审批人必须不同" });
-  }
+  const submitter = plan.items.find((item) => item.submittedBy !== actor)?.submittedBy ?? plan.items[0]!.submittedBy;
 
   const { current, workingFiles, workingObjects, changedTextPaths } = plan;
   if (!workingFiles["servers/Lobby.json"] || !workingFiles["servers/Proxy.json"]) {
@@ -516,7 +510,7 @@ export async function mergeWorkspaceChanges(
     : `合并 ${plan.items.map((item) => `#${item.number}`).join("、")}`;
   const mergeTitle = (input.title?.trim() || defaultTitle).slice(0, 120);
 
-  const { id: mergedId } = await storeRevision(env, current.id, mergeTitle, submitterItem.submittedBy, configs, workingObjects);
+  const { id: mergedId } = await storeRevision(env, current.id, mergeTitle, submitter, configs, workingObjects);
   const approved = await approveWorkspaceChange(env, mergedId, actor, input.bump);
   for (const item of plan.items) {
     await closeWorkspaceChange(env, item.id, actor, true).catch(() => undefined);

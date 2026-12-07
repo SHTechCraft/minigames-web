@@ -964,11 +964,8 @@ function Lobby({
     ["min_players", "最少人数", 1],
     ["max_players", "最多人数", 50],
   ] as const;
-  const soloNumbers = [
-    ["solo_max_players", "单局人数上限", 1],
-    ["solo_retention_days", "存档保留（天）", 30],
-  ] as const;
   const playerWorld = game.solo_mode === "player_world";
+  const permanentRetention = game.solo_retention_days === 0;
 
   return (
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
@@ -999,6 +996,22 @@ function Lobby({
               <NumberInput min={1} value={game[key] ?? initial} onChange={(value) => set(key, Number(value || initial))} />
             </Field>
           ))}
+          <Field label="进入权限（LuckPerms）" hint="可选，留空不限制" className="sm:col-span-2">
+            <Input
+              className="font-mono"
+              placeholder="例如 shtechcraft.game.bingo"
+              value={game.permission ?? ""}
+              onChange={(event) => {
+                const trimmed = event.target.value.trim();
+                update((next) => {
+                  const target = next.gamevoting;
+                  if (!target) return;
+                  if (trimmed) target.permission = trimmed;
+                  else delete target.permission;
+                });
+              }}
+            />
+          </Field>
           <SwitchRow
             label="参与投票"
             checked={game.voting ?? !game.solo}
@@ -1048,11 +1061,36 @@ function Lobby({
                   onValueChange={(value) => set("solo_startup", value as GameVoting["solo_startup"])}
                 />
               </Field>
-              {soloNumbers.map(([key, label, initial]) => (
-                <Field key={key} label={label}>
-                  <NumberInput min={1} value={game[key] ?? initial} onChange={(value) => set(key, Number(value || initial))} />
-                </Field>
-              ))}
+              <Field label="单局人数上限">
+                <NumberInput
+                  min={1}
+                  value={game.solo_max_players ?? 1}
+                  onChange={(value) => set("solo_max_players", Number(value || 1))}
+                />
+              </Field>
+              <Field label="存档保留时长">
+                <div className="flex items-center gap-2">
+                  <Select
+                    value={permanentRetention ? "permanent" : "days"}
+                    options={[
+                      { value: "days", label: "按天保留" },
+                      { value: "permanent", label: "永久保留" },
+                    ]}
+                    onValueChange={(value) =>
+                      set("solo_retention_days", value === "permanent" ? 0 : (game.solo_retention_days && game.solo_retention_days > 0 ? game.solo_retention_days : 10))
+                    }
+                  />
+                  {!permanentRetention && (
+                    <NumberInput
+                      min={1}
+                      className="w-24 shrink-0"
+                      aria-label="存档保留天数"
+                      value={game.solo_retention_days ?? 10}
+                      onChange={(value) => set("solo_retention_days", Math.max(1, Number(value || 10)))}
+                    />
+                  )}
+                </div>
+              </Field>
             </>
           )}
         </div>

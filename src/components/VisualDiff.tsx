@@ -110,12 +110,14 @@ function diffServerJson(before: Record<string, unknown> | undefined, after: Reco
     solo_mode: "Solo 模式",
     solo_startup: "Solo 启动方式",
     solo_max_players: "Solo 最大人数",
-    solo_retention_days: "存档保留天数",
+    solo_retention_days: "存档保留时长",
+    permission: "进入权限",
     description: "简介",
     rules: "规则",
   };
   for (const k of new Set([...Object.keys(bGv), ...Object.keys(aGv)])) {
-    check("大厅与游戏配置", gvLabels[k] ?? k, bGv[k], aGv[k]);
+    const fmt = (v: unknown) => (k === "solo_retention_days" && v === 0 ? "永久" : v);
+    check("大厅与游戏配置", gvLabels[k] ?? k, fmt(bGv[k]), fmt(aGv[k]));
   }
 
   // Properties

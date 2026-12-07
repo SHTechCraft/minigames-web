@@ -371,6 +371,21 @@ function External({
             }
           />
         </Field>
+        <Field label="进入权限（LuckPerms）" hint="可选，留空不限制" className="sm:col-span-2">
+          <Input
+            className="font-mono"
+            readOnly={!canEdit}
+            placeholder="例如 shtechcraft.server.survival"
+            value={value.gamevoting.permission ?? ""}
+            onChange={(event) => {
+              const trimmed = event.target.value.trim();
+              updateExternal((entry) => {
+                if (trimmed) entry.gamevoting.permission = trimmed;
+                else delete entry.gamevoting.permission;
+              });
+            }}
+          />
+        </Field>
       </div>
 
       <Field label="大厅描述" hint="每行一条">

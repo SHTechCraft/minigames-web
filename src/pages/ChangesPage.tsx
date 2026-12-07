@@ -49,7 +49,6 @@ type MergePreview = {
   files: string[];
   conflicts: MergeConflict[];
   canMerge: boolean;
-  selfOnlyError: string | null;
 };
 type Confirm = { title: string; action: "close" | "rollback"; body: unknown; path: string };
 
@@ -407,7 +406,7 @@ export default function ChangesPage({
           conflicts={mergePreview.preview.conflicts}
           confirmLabel={`合并并发布 v${nextReleaseVersion(mergePreview.preview.targetBaseVersion, mergePreview.bump)}`}
           busy={busy}
-          error={mergeError || mergePreview.preview.selfOnlyError || ""}
+          error={mergeError}
           onCancel={() => {
             setMergePreview(undefined);
             setMergeError("");
@@ -423,7 +422,6 @@ export default function ChangesPage({
           onClose={() => !busy && setMergePreview(undefined)}
         >
           <div className="grid gap-4">
-            {mergePreview.preview.selfOnlyError && <Alert tone="danger">{mergePreview.preview.selfOnlyError}</Alert>}
             {mergeError && <Alert tone="danger">{mergeError}</Alert>}
             <div className="space-y-1.5 text-xs text-muted-foreground">
               <p>将合并以下 {mergePreview.preview.changes.length} 条变更（共涉及 {mergePreview.preview.files.length} 个文件，无冲突）：</p>

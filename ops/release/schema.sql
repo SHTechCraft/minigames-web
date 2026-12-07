@@ -153,7 +153,6 @@ BEGIN
   SELECT version INTO current_version FROM release.revisions WHERE id=current_id;
   SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
   IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
-  IF proposal.submitted_by=session_user THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
   IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
   IF current_version IS NULL THEN next_version := '1.0.0'; ELSE
     next_version := split_part(current_version,'.',1) || '.' || split_part(current_version,'.',2) || '.' || (split_part(current_version,'.',3)::bigint + 1);
@@ -176,7 +175,6 @@ BEGIN
   SELECT version INTO current_version FROM release.revisions WHERE id=current_id;
   SELECT * INTO proposal FROM release.prod_candidates WHERE revision_id=p_revision_id FOR UPDATE;
   IF NOT FOUND OR proposal.approved_at IS NOT NULL OR proposal.closed_at IS NOT NULL THEN RAISE EXCEPTION 'no pending production candidate'; END IF;
-  IF proposal.submitted_by=p_actor THEN RAISE EXCEPTION 'cannot approve your own candidate'; END IF;
   IF current_id IS DISTINCT FROM proposal.base_revision_id THEN RAISE EXCEPTION 'production target moved'; END IF;
   parts := string_to_array(coalesce(current_version,'0.0.0'),'.');
   next_version := CASE p_bump

@@ -14,7 +14,8 @@ const gameVotingSchema = z.object({
   order: uint.max(2_147_483_647).optional(), id: serverId, name: z.string().trim().min(1), description: z.array(z.string()).optional(), rules: z.array(z.string()).optional(), aliases: z.array(serverId).optional(),
   material: z.string().regex(/^[A-Z0-9_]+$/), custom_model_data: uint.max(2_147_483_647).optional(), version: nullableOptional(version), min_version: nullableOptional(version), max_version: nullableOptional(version),
   min_players: positive.max(2_147_483_647).optional(), max_players: positive.max(2_147_483_647).optional(), solo: z.boolean().optional(), voting: nullableOptional(z.boolean()), solo_mode: z.enum(["shared", "player_world"]).optional(),
-  solo_startup: z.enum(["always", "on_demand"]).optional(), solo_max_players: positive.max(2_147_483_647).optional(), solo_retention_days: positive.max(2_147_483_647).optional(),
+  solo_startup: z.enum(["always", "on_demand"]).optional(), solo_max_players: positive.max(2_147_483_647).optional(), solo_retention_days: uint.max(2_147_483_647).optional(),
+  permission: nullableOptional(z.string().trim().min(1).max(128).regex(/^[^\s\p{Cc}]+$/u, "invalid permission node")),
 }).strict().superRefine((game, context) => {
   const min = game.min_players ?? 1, max = game.max_players ?? 50, soloMax = game.solo_max_players ?? 1;
   if (max < min) context.addIssue({ code: "custom", message: "max_players must be at least min_players" });

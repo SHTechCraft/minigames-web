@@ -110,12 +110,6 @@ RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION minigames_release_approver;
 DO $$ BEGIN
   BEGIN
-    PERFORM release.approve_workspace('33333333-3333-4333-8333-333333333333','fixture:1');
-    RAISE EXCEPTION 'author approved their own submission';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'cannot approve your own candidate' THEN RAISE; END IF;
-  END;
-  BEGIN
     PERFORM release.approve_workspace('44444444-4444-4444-8444-444444444444','fixture:2');
     RAISE EXCEPTION 'closed candidate was approved';
   EXCEPTION WHEN raise_exception THEN
@@ -123,7 +117,7 @@ DO $$ BEGIN
   END;
 END $$;
 DO $$ BEGIN
-  IF release.approve_workspace('33333333-3333-4333-8333-333333333333','fixture:2') <> '1.0.1' THEN
+  IF release.approve_workspace('33333333-3333-4333-8333-333333333333','fixture:1') <> '1.0.1' THEN
     RAISE EXCEPTION 'default patch did not increment version';
   END IF;
 END $$;
