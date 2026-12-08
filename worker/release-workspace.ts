@@ -358,6 +358,7 @@ async function computeMergePlan(
 
   const workingFiles = configFiles(current);
   const workingObjects: Record<string, ObjectMeta> = { ...current.objects };
+  const removedDependPaths = new Set<string>();
   const changedTextPaths = new Set<string>();
   const allTouchedPaths = new Set<string>();
   const conflictMap = new Map<string, MergeConflict>();
@@ -375,6 +376,17 @@ async function computeMergePlan(
         const beforeMeta = before?.objects[path];
         const currentMeta = workingObjects[path];
         const afterMeta = after.objects[path];
+        if (path.startsWith("depend/")) {
+          // Content-addressed CAS objects are immutable: union additions and prune unreferenced removals after manifests merge.
+          if (afterMeta) {
+            workingObjects[path] = afterMeta;
+            removedDependPaths.delete(path);
+          } else if (beforeMeta) {
+            removedDependPaths.add(path);
+          }
+          continue;
+        }
+        if (equalMeta(beforeMeta, afterMeta)) continue;
         if (equalMeta(beforeMeta, currentMeta) || equalMeta(currentMeta, afterMeta)) {
           if (afterMeta) workingObjects[path] = afterMeta;
           else delete workingObjects[path];
@@ -445,6 +457,7 @@ async function computeMergePlan(
     items: items.map((item) => ({ ...item, number: numberMap.get(item.id) ?? 0 })),
     workingFiles,
     workingObjects,
+    removedDependPaths,
     changedTextPaths,
     allTouchedPaths: [...allTouchedPaths].sort(),
     conflicts: [...conflictMap.values()],
@@ -481,7 +494,7 @@ export async function mergeWorkspaceChanges(
 
   const submitter = plan.items.find((item) => item.submittedBy !== actor)?.submittedBy ?? plan.items[0]!.submittedBy;
 
-  const { current, workingFiles, workingObjects, changedTextPaths } = plan;
+  const { current, workingFiles, workingObjects, removedDependPaths, changedTextPaths } = plan;
   if (!workingFiles["servers/Lobby.json"] || !workingFiles["servers/Proxy.json"]) {
     throw new HTTPException(400, { message: "Lobby 和 Proxy 不能删除" });
   }
@@ -489,6 +502,20 @@ export async function mergeWorkspaceChanges(
   const errors = validateSnapshot(workingFiles, Object.keys(workingObjects).filter((path) => !(path in workingFiles)));
   if (errors.length) throw new HTTPException(400, { message: errors.join("\n") });
   await normalizeManifests(env, workingFiles, workingObjects, current.configs["mods.json"]);
+  if (removedDependPaths.size > 0) {
+    const referencedDepend = new Set<string>();
+    for (const kind of manifestKinds) {
+      const manifest = manifestSchema.parse(JSON.parse(workingFiles[`${kind}.json`]));
+      for (const bundle of Object.values(manifest.artifacts)) {
+        for (const file of bundle.files) {
+          if (file.source.type === "file") referencedDepend.add(file.source.path);
+        }
+      }
+    }
+    for (const path of removedDependPaths) {
+      if (!referencedDepend.has(path)) delete workingObjects[path];
+    }
+  }
 
   const configs: Record<string, unknown> = {};
   for (const [path, body] of Object.entries(workingFiles)) if (!path.startsWith("files/")) configs[path] = JSON.parse(body);

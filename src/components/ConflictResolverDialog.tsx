@@ -79,8 +79,8 @@ export default function ConflictResolverDialog({
         if (!busy) onCancel();
       }}
     >
-      <div className="grid gap-4">
-        {error && <Alert tone="danger">{error}</Alert>}
+      <div className="grid min-w-0 gap-4">
+        {error && <Alert tone="danger" className="min-w-0 break-all">{error}</Alert>}
 
         <div className="grid min-h-[26rem] gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
           <div className="flex flex-col gap-1 overflow-auto rounded-lg border border-border bg-surface/60 p-2">
@@ -118,9 +118,9 @@ export default function ConflictResolverDialog({
           {active && (
             <div className="flex min-w-0 flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="truncate font-mono text-xs font-semibold text-foreground">{active.path}</div>
-                  <div className="text-[11px] text-muted-foreground">{active.reason}</div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="break-all font-mono text-xs font-semibold text-foreground">{active.path}</div>
+                  <div className="break-all text-[11px] text-muted-foreground">{active.reason}</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
