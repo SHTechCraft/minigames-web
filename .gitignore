@@ -2,8 +2,7 @@ node_modules/
 dist/
 .env*
 !.env.example
-.wrangler/
-worker-configuration.d.ts
+.pnpm-store/
 *.tsbuildinfo
 output/
 .DS_Store

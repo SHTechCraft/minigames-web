@@ -1,8 +1,22 @@
 # SHTechCraft 小游戏运维面板
 
-React + Vite 前端和 Hono API 由同一个 Node.js 服务提供。PostgreSQL 保存账号权限、配置版本和审批记录，也可保存运行状态和日志归档。文件内容保存在私有 OSS；未提交的草稿保存在浏览器会话内。Web 不读取 Git 仓库，也不创建 PR；GitHub 只提供可选登录。
+SHTechCraft Minecraft 小游戏服务器群的公开状态页、排行榜与配置发布面板。
 
-## 本地运行
+React + Vite 前端和 Hono API 由同一个 Node.js 服务提供。PostgreSQL 保存账号权限、配置版本与审批记录，也保存运行状态、日志归档与游戏排行榜数据；二进制资产（核心、私有 JAR、地图、材质包）存放在私有 S3/OSS，未提交的编辑草稿保存在浏览器本地会话内。Web 不读写 Git 仓库，也不创建 PR；GitHub 仅作为可选登录方式。
+
+## 目录结构
+
+```text
+src/       React + Tailwind CSS 前端（状态页、排行榜、子服编辑、资源库、变更审批、权限管理）
+worker/    Hono 后端 API、认证会话、发布工作台、Scheduler 机器接口、OSS 签名与遥测
+shared/    前后端共享的 Zod schema、三方合并算法、模板变量校验与版本号工具
+ops/       PostgreSQL 建表/权限初始化 SQL（identity / release / telemetry）与运维迁移脚本
+test/      Vitest 单元测试与接口边界测试
+```
+
+## 本地开发
+
+需要 Node.js 24.12+ 与 `package.json` 声明的 pnpm 版本：
 
 ```sh
 pnpm install --frozen-lockfile
@@ -11,88 +25,69 @@ chmod 600 .env
 pnpm dev
 ```
 
-使用 Node.js 24.12+ 和 `package.json` 指定的 pnpm。先按 [`ops/identity/README.md`](ops/identity/README.md) 创建身份库，然后在 `.env` 填写 `IDENTITY_DATABASE_URL` 和 OAuth 客户端凭据。用 `openssl rand -hex 32` 生成 `SESSION_SECRET`。
+先按 [`ops/identity/README.md`](ops/identity/README.md) 初始化身份库，再在 `.env` 中填入 `IDENTITY_DATABASE_URL`、OAuth 凭据和 `SESSION_SECRET`（可用 `openssl rand -hex 32` 生成）。
 
-## 登录与账号绑定
+## 登录与账号权限
 
-| 用途 | 回调路径 |
-|---|---|
-| MUA Union 主登录 | `/api/auth/callback/mua` |
-| GitHub 可选登录或绑定 | `/api/auth/callback/github` |
-| Pocket ID 登录或绑定（`https://id.talexck.com`） | `/api/auth/callback/pocketid` |
+| 用途 | 回调路径 | 所需环境变量 |
+|---|---|---|
+| MUA Union 主登录 | `/api/auth/callback/mua` | `MUA_CLIENT_ID`、`MUA_CLIENT_SECRET` |
+| GitHub 可选登录或绑定 | `/api/auth/callback/github` | `GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET` |
+| Pocket ID（OIDC）登录或绑定 | `/api/auth/callback/pocketid` | `POCKET_ID_ISSUER`、`POCKET_ID_CLIENT_ID`、`POCKET_ID_CLIENT_SECRET` |
 
-回调路径均以 `PUBLIC_ORIGIN` 为前缀。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 登记回调 URL，取得 `MUA_CLIENT_ID` 和 `MUA_CLIENT_SECRET`。已开启的 GitHub 登录只需 OAuth 客户端凭据，不需要安装到配置仓库或授权仓库权限。
+回调路径均以 `PUBLIC_ORIGIN` 为前缀。`POCKET_ID_ISSUER` 需为无凭据的 HTTPS 源地址（例如 `https://id.example.com`）。按 [MUA Union OAuth 文档](https://docs.mualliance.cn/dev/union/oauth) 登记回调 URL；GitHub 登录仅需 OAuth 客户端凭据，不需要仓库权限。
 
-网页登录会话有效期为 7 天。只要会话还有效，访问需登录的接口会自动续期；会话过期后需重新登录。OAuth 跳转仍须在 10 分钟内完成。
+网页登录会话有效期为 7 天，访问需登录的接口时自动续期；OAuth 跳转须在 10 分钟内完成。
 
-MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小写的玩家名和 Secret。一位玩家只能绑定一个 MUA 账号，可在网页解绑。已有 GitHub 或 Pocket ID 账号应在账号页关联 MUA，不要另建账号。绑定玩家不是取得 Web 配置权限的前置条件。
+MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小写的玩家名和 Secret 完成绑定（一位玩家只能绑定一个 MUA 账号，可在网页解绑）。Web 的 `SECRET_SALT` 须与大厅插件实际使用的值一致。绑定玩家不是取得 Web 配置权限的前置条件。
 
-把有权管理账号的 Pocket ID 用户 `sub`（OIDC subject，不是用户名或邮箱）写入服务端 `PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS`，多个值用逗号分隔。管理员可直接用 Pocket ID 登录，也可在现有账号内绑定同一个 Pocket ID 身份。允许列表为空时，无人可管理权限。
-
-管理员在「账号与权限」查看用户，并按已验证的 MUA 身份授予或撤回下列权限。仅有 Pocket ID 但未关联 MUA 的用户可以管理权限（若在允许列表中），不自动获得工作台权限。授权变更从下一次 API 请求生效；系统不读写 LuckPerms。
+将有权管理账号权限的 Pocket ID 用户 `sub`（OIDC subject，非用户名或邮箱）写入 `PERMISSIONS_ADMIN_POCKET_ID_SUBJECTS`（逗号分隔）。管理员可在「账号与权限」按已验证的 MUA 身份授予或撤回以下权限；变更从下一次 API 请求生效，系统不读写 LuckPerms：
 
 | 权限 | 能力 |
 |---|---|
-| `admin.view` | 读取配置、运行状态及变更 |
+| `admin.view` | 读取配置、运行状态及变更记录 |
 | `admin.server` | 查看、编辑、提交候选，可关闭自己的候选 |
-| `admin.superadmin` | 查看、批准或关闭变更；不能批准自己提交的候选 |
+| `admin.superadmin` | 查看、合并、批准、回滚或关闭变更 |
 
-部署前在独立身份库执行 `ops/identity/setup.sql`。Web 的 `SECRET_SALT` 必须与生产大厅插件实际使用的值一致。
+## 部署说明
 
-## 部署到国内服务器
+1. 配置网络与环境变量：网站需出站访问启用的登录提供方、PostgreSQL、S3/OSS 与上游资源 API；游戏机仅主动向网站发起发布和遥测请求。在服务端 `.env` 或密钥管理中设置 `PUBLIC_ORIGIN=https://<面板域名>`、`HOST=127.0.0.1`、`PORT=3000` 及各项凭据（勿给密钥加 `VITE_` 前缀）。
+2. 执行 `pnpm install --frozen-lockfile && pnpm build` 后，以非 root 账户在项目根目录运行 `pnpm start`，前置 Nginx / Caddy 终止 HTTPS 并反代 `127.0.0.1:3000`。面板只信任显式 `PUBLIC_ORIGIN`，不以反代头推导 OAuth 回调或 Cookie 安全属性。
+3. 按 [`ops/identity/README.md`](ops/identity/README.md) 与 [`ops/telemetry/README.md`](ops/telemetry/README.md) 初始化身份库与遥测库；如需启用公开 Bingo 排行榜，配置 `BINGO_STATS_DATABASE_URL`。
+4. 资产上传凭据仅注入后端；浏览器通过后端签发的短时预签名 URL 直传 S3/OSS，不经过 Web 转发。
 
-1. 配置服务器网络：网站需出站访问启用的登录提供方、PostgreSQL、OSS 和资源上游。游戏机只向网站发起发布和遥测请求。
-2. 在网站服务的 `.env` 或服务管理器密钥中设置 `PUBLIC_ORIGIN=https://<面板域名>`、`HOST=127.0.0.1`、`PORT=3000` 和登录凭据。不要给密钥加 `VITE_` 前缀。
-3. `pnpm install --frozen-lockfile && pnpm build` 后以非 root 账户运行 `pnpm start`，进程工作目录是项目根目录。用 Nginx / Caddy 终止 HTTPS 并反代 `127.0.0.1:3000`；面板只信任显式 `PUBLIC_ORIGIN`，不以客户端提供的反代头确定 OAuth 回调或 Cookie 安全属性。
-4. 按 [`ops/telemetry/README.md`](ops/telemetry/README.md) 初始化或升级遥测数据库。Web 使用 `TELEMETRY_DATABASE_URL`；Scheduler 用已有机器密钥主动上报状态和过滤后的日志，不需新增游戏机配置或入站端口。
-5. 上传凭据只注入 Web 后端；浏览器使用后端签发的短时 URL 直接向 OSS 上传，不经过 Web 转发。下方列出存储和短链的配置。
+### 私有 S3/OSS 与材质包短链
 
-生产游戏库迁移按 `shtechcraft-minigames/README.md` 的「托管 PostgreSQL 与迁移」执行。现有插件使用多个固定库名，云连接 URL 由宿主机的可信 PostgreSQL TLS 代理使用；网站读账号不得复用生产游戏库 URL。
-
-### 私有 OSS 与材质包短链
-
-- Web：按 [`.env.example`](.env.example) 配置 `OSS_PACKS_*` 和 `OSS_CAS_*`。CAS 账号需要读取和写入对应前缀的对象；材质包账号需要查询对象元数据、上传及取消分片。阿里云使用客户端可访问的 HTTPS S3 兼容端点；按供应商要求选择地区与路径风格。不要将 AK/SK 放进前端或镜像。
-- `packs` 和 `cas` 可以使用同一个私有 Bucket。实际 S3 对象位于 `shtechcraft/packs/` 和 `shtechcraft/cas/`，发布清单保存相对于 `shtechcraft/` 的键。使用支持 S3 路径风格的端点时，将两个 Profile 的 `FORCE_PATH_STYLE` 都设为 `true`。
-- Bucket 的 CORS 仅允许面板域名的 `PUT`，允许预签名所需请求头，并暴露响应头 `ETag`，用于完成分片。
-- OSS 权限需让 `HeadObject` 能区分「对象不存在」与「没有权限」；`403` 不会作为可上传处理。两个 Bucket 可配置清理未完成分片的生命周期规则。分片完成前会再检查同键对象，但不能依赖 OSS S3 兼容接口提供原子条件完成。
-- s3-signer：使用与 Web 的材质包 Bucket、端点、地区、路径风格一致的 Profile。默认 `packs`，使用其他名称或 UUID 时设置 `S3_SIGNER_PROFILE`。生成绑定此 Profile 的 `s3s_…` API Key；`S3_SIGNER_BASE_URL` 填 **App 域名**，不是下载域名。Web 调 `/api/v1/links` 生成永久下载链接，并优先复用已验证的同版本短链。
-- 子服已绑定但未登记的旧材质包会在资源库标记「未登记」。读取绑定不访问旧下载地址、不改链接，也不会把旧包算作私有 OSS 已迁移。
-- 批量迁移：将现有发布配置导出为 JSON（仅作迁移输入），在具备 Web OSS 与 s3-signer 环境变量的进程中运行：
+- 按 [`.env.example`](.env.example) 配置 `OSS_PACKS_*` 与 `OSS_CAS_*`。`packs` 与 `cas` 可复用同一个私有 Bucket，实际对象前缀分别为 `shtechcraft/packs/` 和 `shtechcraft/cas/`。使用路径风格端点时将 `FORCE_PATH_STYLE` 设为 `true`。
+- Bucket CORS 仅需允许面板域名的 `PUT` 及预签名请求头，并暴露响应头 `ETag` 以完成分片上传。
+- `HeadObject` 权限需能区分对象不存在（404）与无权限（403）；建议为未完成分片配置生命周期清理规则。
+- `s3-signer` 使用与 `OSS_PACKS_*` 一致的 Profile（默认 `packs`，可通过 `S3_SIGNER_PROFILE` 覆盖），配置 `S3_SIGNER_BASE_URL`（App 域名）与 `s3s_…` API Key。
+- 批量迁移历史材质包：
 
   ```sh
-  node ops/release/migrate-resource-packs.mjs prepare --input configs.json --state packs-state.json --work-dir pack-work --prefer-oss true
+  node ops/release/migrate-resource-packs.mjs prepare --input configs.json --state packs-state.json --work-dir pack-work --allow-host <旧资源域名> --prefer-oss true
   node ops/release/migrate-resource-packs.mjs publish --input configs.json --state packs-state.json --output configs.updated.json
   ```
 
-  脚本核对 ZIP、哈希和永久链接，保留 `packs-state.json` 可续跑。SHA-1 不符会停止；先核对来源，不要直接跳过。`configs.updated.json` 是待审批配置，不会修改当前发布或删除原包。工作目录和输出包含现网配置，须限制访问。
+  脚本会核对 ZIP、`pack.mcmeta`、SHA-1/SHA-256 与短链，保留 `packs-state.json` 可断点续跑；生成的 `configs.updated.json` 为待审批配置，不会直接改动线上发布。
 
-### 生产发布
+### 生产发布与 Scheduler 集成
 
-PostgreSQL 保存不可变候选、审批记录和已批准目标。Scheduler 通过 Web 机器接口读取已批准发布；Web 为当前发布缺失的 CAS 对象签发临时 OSS 链接，Scheduler 校验完整性后直下。材质包仍用 s3-signer。没有测试服或 Dev 审批前置。
+PostgreSQL 关系表保存不可变候选、审批记录与已批准发布目标；配置文件正文保存在 CAS，仅在编辑或查看单文件差异时按需下载。公开 Modrinth 模组保存固定的上游项目、版本、文件与 SHA-256，由 Scheduler 直下校验，不重复上传 OSS。
 
-子服核心、JVM 内存和属性，以及核心、插件、模组、地图和材质包清单，分别存入 PostgreSQL 关系表。升级事务逐个版本验证还原出的配置与旧数据一致，才移除旧 JSONB 快照列。配置文件正文仍在 OSS，打开文件或审阅单个差异时才下载。Web 和 Scheduler 的读取接口保持兼容。
+1. 初始化或升级发布库：`psql service=release_admin -f ops/release/setup.sql`，为读取、提交、审批角色分别配置凭据（远程连接建议使用 `sslmode=verify-full`）。
+2. Web 配置 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL`、`MINIGAMES_RELEASE_APPROVER_DB_URL`（或对应的 `*_FILE`）、至少 32 字符的 `SCHEDULER_API_KEY`、游戏机回环地址 `SCHEDULER_POSTGRES_URL` 及 `OSS_CAS_*`。如需 Scheduler 自建 SSH 隧道，额外配置 `SCHEDULER_POSTGRES_SSH_URL`、`SCHEDULER_POSTGRES_SSH_HOST_KEY` 与 base64 编码的 `SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`（相关凭据仅经机器接口下发，不进入网页快照）。
+3. 离线导入快照时可执行 `psql service=release_submitter -v revision=<新UUID> -f ops/release/submit.sql`（后续版本附加 `-v base=<当前已批准UUID>`），再由具备 `admin.superadmin` 权限的用户在「变更」页面审核批准。
+4. 历史资源来源回填与 Modrinth 直连迁移辅助脚本：
 
-公开 Modrinth 模组保存固定的上游项目、版本、文件和 SHA-256，Scheduler 直接下载校验，不上传 OSS。私有 JAR、地图和配置文件仍走 OSS。历史镜像只在确认对应上游文件的 SHA-256 相同后迁移；过去的版本不改动。
-
-1. 在总 PostgreSQL 实例上创建配置库，或对已有配置库升级：`psql service=release_admin -f ops/release/setup.sql`。为 Web 的读取、提交、审批角色设置独立凭据。远程连接使用 `sslmode=verify-full`；不要在命令行传连接串。
-2. Web 使用 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL` 和 `MINIGAMES_RELEASE_APPROVER_DB_URL` 或各自对应的 `_FILE`。设置至少 32 字符的 `SCHEDULER_API_KEY`、游戏宿主机回环地址的 `SCHEDULER_POSTGRES_URL`（例如 `postgresql://游戏账号:密码@127.0.0.1:15432/postgres?sslmode=disable`）以及 `OSS_CAS_*`。需要 Scheduler 自行启动 SSH 隧道时，同时填 `SCHEDULER_POSTGRES_SSH_URL`（如 `ssh://minigames-tunnel@db.example.org:2222`）、`SCHEDULER_POSTGRES_SSH_HOST_KEY`（已核对的 `ssh-ed25519 公钥`，不带主机名或注释）、`SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`（专用免口令 OpenSSH 私钥，`base64 < 私钥文件 | tr -d '\n'`）。远端 SSH 账号只准将流量转发到 `127.0.0.1:10864`。这些凭据由 Web 的机器接口下发，不进入网页配置快照。
-3. 在有已准备生产缓存的游戏机执行 `python3 scripts/export-release-snapshot.py /安全目录/发布快照`，离线导出 `configs.json`、`objects.json`、`audit.json` 和锁定后的文件。核对审计与配置后，用 `--upload` 补传 CAS。进入导出目录后，提交账号执行 `psql service=release_submitter -v revision=<新UUID> -f /path/to/ops/release/submit.sql`。首次省略 `base`；后续加 `-v base=<当前已批准UUID>`。
-4. 首个快照提交后，另一位有 `admin.superadmin` 的 MUA 用户可以在 Web「变更」里核对并批准；也可用独立 SQL 审批账号执行 `SELECT release.review_prod_candidate('<新UUID>');` 和 `SELECT release.approve_prod('<新UUID>');`。Web 默认末位加一，也可选中位或首位加一，较低位归零。提交人不能批准自己的候选；生产基准变化后，旧候选不能发布。
-5. 宿主机使用 `SCHEDULER_WEB_URL` 和 `SCHEDULER_WEB_KEY`（也可用 `SCHEDULER_WEB_KEY_FILE`，权限 `0600`），密钥内容与 `SCHEDULER_API_KEY` 相同。使用支持内置隧道的 Scheduler 包和上面的 SSH 配置时，`minigames-start` 会用游戏账号开隧道、拉取已批准版本，无需 root 或游戏仓脚本。审批只改发布目标；游戏内 `/network update` 等待空服后应用已批准版本。
-
-资源库分别保存上游来源和发布用的 OSS 快照地址。旧快照未记录来源时，使用迁移前的原始清单生成只修改来源的草稿；不会重新上传或替换任何 JAR：
-
-```sh
-node ops/release/recover-resource-origins.mjs <已批准UUID> configs.json <迁移前清单目录> > origins-draft.json
-```
-
-该文件是 `/api/changes` 的提交请求体，仍需正常审批；脚本本身不连接生产数据库。已知哈希不一致或无法对应的条目不会回填。
-
-已有的公开 Modrinth 镜像可用 `node ops/release/recover-direct-modrinth.mjs configs.json origins-draft.json > direct-modrinth-draft.json` 生成直连草稿。工具仅下载并校验候选公开文件，不写数据库或 OSS；未匹配到相同 SHA-256 的旧镜像不会切换。旧版导出工具的 `--upload` 不会上传可识别的 Modrinth 镜像。
+   ```sh
+   node ops/release/recover-resource-origins.mjs <已批准UUID> configs.json <迁移前清单目录> > origins-draft.json
+   node ops/release/recover-direct-modrinth.mjs configs.json origins-draft.json > direct-modrinth-draft.json
+   ```
 
 ### Docker
 
-镜像固定使用 Node.js 24.19.0 和 `package.json` 声明的 pnpm 版本，以非 root 用户运行，并在容器内监听 `0.0.0.0:3000`：
+镜像固定使用 Node.js 24.19.0 与 `package.json` 声明的 pnpm 版本，以非 root 用户运行并监听 `0.0.0.0:3000`：
 
 ```sh
 docker build -t minigames-web .
@@ -103,11 +98,9 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   minigames-web
 ```
 
-`IDENTITY_DATABASE_URL` 和可选的 `TELEMETRY_DATABASE_URL` 应指向容器外的 PostgreSQL；`PUBLIC_ORIGIN`、数据库 URL、OAuth 凭据和会话密钥仅在运行时注入，不写入镜像。
+在 GitHub Actions 手动触发 **Build Docker image** 默认会产出通过冒烟测试的 `linux/amd64` 镜像归档；在默认分支勾选 `publish` 时会推送到 GHCR（`ghcr.io/shtechcraft/minigames-web:latest` 与 `sha-<commit>`）。
 
-在 GitHub Actions 手动运行 **Build Docker image**，默认只提供通过冒烟测试的 `linux/amd64` 制品，用 `docker load --input minigames-web.tar` 导入。从仓库默认分支运行并勾选 `publish` 时，同一镜像也会推送到 GHCR，标签为 `latest` 和 `sha-<完整 commit SHA>`，不会自动部署。部署时用 `docker pull ghcr.io/talexck/minigames-web:latest`，再将上例的镜像名替换为该地址。私有镜像需先用有读取权限的账号执行 `docker login ghcr.io`。
-
-## 检查
+## 检查与测试
 
 ```sh
 pnpm lint
@@ -115,4 +108,8 @@ pnpm test
 pnpm build
 ```
 
-真实 schema 回归从相邻的 `../minigames/shtechcraft-minigames` 读取生产配置样本。本地构建不会写入线上 OSS 或修改生产数据库。
+`pnpm test` 默认使用内置匿名测试样本运行，不依赖外部仓库或线上服务；若本地存在生产配置目录，可通过 `MINIGAMES_CONFIG_PATH=/path/to/configs pnpm test` 额外运行完整生产 schema 回归。
+
+## License
+
+[MIT](LICENSE)

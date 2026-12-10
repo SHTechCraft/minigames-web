@@ -10,6 +10,16 @@ const identityNickname = (identity: Identity) => identity.nickname ?? identity.l
 type Queryable = { query(text: string, values: readonly unknown[]): Promise<{ rows: unknown[]; rowCount?: number | null }> };
 export const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/);
 
+export function pocketIdIssuer(env: Pick<Bindings, "POCKET_ID_ISSUER">): string | undefined {
+  const raw = env.POCKET_ID_ISSUER?.trim();
+  if (!raw) return undefined;
+  const url = URL.parse(raw);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !["", "/"].includes(url.pathname)) {
+    return undefined;
+  }
+  return url.origin;
+}
+
 async function database<T>(env: Bindings, run: (db: Queryable) => Promise<T>) {
   if (!env.IDENTITY_DATABASE_URL) throw new Error("Identity database is not configured");
   const db = new Client({ connectionString: env.IDENTITY_DATABASE_URL, connectionTimeoutMillis: 2000, query_timeout: 2000, statement_timeout: 1500 });
@@ -218,9 +228,10 @@ export async function exchangeCode(env: Bindings, name: Provider, code: string, 
     )));
     return { provider: name, subject: profile.sub, nickname: sanitizeNickname(profile.nickname) || profile.sub };
   }
-  if (!verifier || !nonce || !env.POCKET_ID_CLIENT_ID || !env.POCKET_ID_CLIENT_SECRET) throw new Error("Missing Pocket ID configuration or challenge");
-  const token = z.object({ id_token: z.string().min(1) }).parse(await json(await oauthFetch("https://id.talexck.com/api/oidc/token", { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", client_id: env.POCKET_ID_CLIENT_ID, client_secret: env.POCKET_ID_CLIENT_SECRET, code, redirect_uri: redirectUri, code_verifier: verifier }) })));
-  const verified = await jwtVerify(token.id_token, createRemoteJWKSet(new URL("https://id.talexck.com/.well-known/jwks.json")), { issuer: "https://id.talexck.com", audience: env.POCKET_ID_CLIENT_ID });
+  const issuer = pocketIdIssuer(env);
+  if (!verifier || !nonce || !issuer || !env.POCKET_ID_CLIENT_ID || !env.POCKET_ID_CLIENT_SECRET) throw new Error("Missing Pocket ID configuration or challenge");
+  const token = z.object({ id_token: z.string().min(1) }).parse(await json(await oauthFetch(`${issuer}/api/oidc/token`, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", client_id: env.POCKET_ID_CLIENT_ID, client_secret: env.POCKET_ID_CLIENT_SECRET, code, redirect_uri: redirectUri, code_verifier: verifier }) })));
+  const verified = await jwtVerify(token.id_token, createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`)), { issuer, audience: env.POCKET_ID_CLIENT_ID });
   const claims = z.object({ sub: z.string().min(1), nonce: z.string() }).parse(verified.payload);
   if (!nonce || claims.nonce !== nonce) throw new Error("Pocket ID nonce mismatch");
   return { provider: name, subject: claims.sub };

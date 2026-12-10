@@ -35,7 +35,8 @@ describe("release download signer", () => {
     expect(getSignedUrl).not.toHaveBeenCalled();
 
     await presignReleaseObject(env, key.replace(".jar", ".tar.zst"));
-    expect(vi.mocked(getSignedUrl).mock.calls[0]?.[1]).toBeInstanceOf(GetObjectCommand);
-    expect((vi.mocked(getSignedUrl).mock.calls[0]?.[1] as GetObjectCommand).input.Key).toBe("shtechcraft/" + key.replace(".jar", ".tar.zst"));
+    const command = vi.mocked(getSignedUrl).mock.calls[0]?.[1];
+    expect(command).toBeInstanceOf(GetObjectCommand);
+    expect((command as GetObjectCommand).input.Key).toBe("shtechcraft/" + key.replace(".jar", ".tar.zst"));
   });
 });

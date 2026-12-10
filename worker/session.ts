@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { z } from "zod";
-import { accessForAccount, accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, listPermissionUsers, permission, playerForAccount, playerName, provider, setPermissionGrants, unlinkPlayer } from "./identity.ts";
+import { accessForAccount, accountForIdentity, bindPlayer, exchangeCode, identitySummary, linkIdentity, listPermissionUsers, permission, playerForAccount, playerName, pocketIdIssuer, provider, setPermissionGrants, unlinkPlayer } from "./identity.ts";
 import type { Provider } from "./identity.ts";
 import { playerSecretFormat, verifyPlayerSecret } from "./player-secret.ts";
 import type { SchedulerReleaseEnv } from "./scheduler-release.ts";
@@ -17,6 +17,7 @@ export type Bindings = SchedulerReleaseEnv & {
   MUA_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  POCKET_ID_ISSUER?: string;
   POCKET_ID_CLIENT_ID?: string;
   POCKET_ID_CLIENT_SECRET?: string;
   CURSEFORGE_API_KEY?: string;
@@ -48,7 +49,7 @@ function cookieOptions<E extends Env>(c: Context<E>) {
 const configured = (env: Bindings, name: Provider) => {
   const credentials = name === "mua" ? [env.MUA_CLIENT_ID, env.MUA_CLIENT_SECRET]
     : name === "github" ? [env.GITHUB_CLIENT_ID, env.GITHUB_CLIENT_SECRET]
-    : [env.POCKET_ID_CLIENT_ID, env.POCKET_ID_CLIENT_SECRET];
+    : [pocketIdIssuer(env), env.POCKET_ID_CLIENT_ID, env.POCKET_ID_CLIENT_SECRET];
   return Boolean(credentials.every(Boolean));
 };
 const sessionConfigured = (env: Bindings) => Boolean(env.IDENTITY_DATABASE_URL && (env.SESSION_SECRET?.length ?? 0) >= 32);
@@ -98,7 +99,7 @@ async function begin(c: Context<Env>, name: Provider, mode: "login" | "link", ac
     query.set("code_challenge", btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""));
     query.set("code_challenge_method", "S256");
   }
-  const endpoint = name === "mua" ? "https://skin.mualliance.ltd/api/union/oauth2/authorize" : name === "github" ? "https://github.com/login/oauth/authorize" : "https://id.talexck.com/authorize";
+  const endpoint = name === "mua" ? "https://skin.mualliance.ltd/api/union/oauth2/authorize" : name === "github" ? "https://github.com/login/oauth/authorize" : `${pocketIdIssuer(c.env)!}/authorize`;
   return c.redirect(`${endpoint}?${query}`, mode === "link" ? 303 : 302);
 }
 

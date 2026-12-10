@@ -1,11 +1,12 @@
 .git
 .github
 .env*
+.pnpm-store
 node_modules
 dist
 ops
 test
-.wrangler
 *.tsbuildinfo
 .DS_Store
 README.md
+LICENSE

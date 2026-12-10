@@ -8,7 +8,6 @@ import { pipeline } from "node:stream/promises";
 import { inflateRawSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_HOST = "shtechcraftres.oss-cn-shanghai.aliyuncs.com";
 const MAX_PACK_SIZE = 512 * 1024 * 1024;
 const MAX_MCMETA_SIZE = 1024 * 1024;
 const MAX_ZIP_ENTRIES = 100_000;
@@ -153,7 +152,8 @@ async function downloadExistingPack(s3, bucket, pack, destination) {
   }
 }
 
-export async function prepare({ inputPath, statePath, workDir, allowedHosts = [DEFAULT_HOST], preferOss = false }) {
+export async function prepare({ inputPath, statePath, workDir, allowedHosts = [], preferOss = false }) {
+  if (!allowedHosts.length) fail("at least one allowed source host is required (--allow-host or LEGACY_PACKS_HOSTS)");
   const source = unpackConfigs(JSON.parse(await readFile(inputPath, "utf8")));
   const packs = sourcePacks(source.configs, new Set(allowedHosts));
   const state = existsSync(statePath) ? JSON.parse(await readFile(statePath, "utf8")) : { version: 1, input: resolve(inputPath), packs: {} };
@@ -302,9 +302,10 @@ function options(argv) {
 async function main() {
   const [mode, ...args] = process.argv.slice(2), option = options(args);
   if (!option.input || !option.state) fail("--input and --state are required");
-  if (mode === "prepare") await prepare({ inputPath: option.input, statePath: option.state, workDir: option.workDir ?? dirname(option.state), allowedHosts: option.allowedHosts.length ? option.allowedHosts : [DEFAULT_HOST], preferOss: option.preferOss === "true" });
+  const envHosts = (process.env.LEGACY_PACKS_HOSTS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (mode === "prepare") await prepare({ inputPath: option.input, statePath: option.state, workDir: option.workDir ?? dirname(option.state), allowedHosts: option.allowedHosts.length ? option.allowedHosts : envHosts, preferOss: option.preferOss === "true" });
   else if (mode === "publish") { if (!option.output) fail("--output is required"); await publish({ inputPath: option.input, statePath: option.state, outputPath: option.output, linksPath: option.links, profile: option.signerProfile }); }
-  else fail("usage: migrate-resource-packs.mjs prepare|publish --input FILE --state FILE [--work-dir DIR|--prefer-oss true|--links FILE|--signer-profile NAME|--output FILE]");
+  else fail("usage: migrate-resource-packs.mjs prepare|publish --input FILE --state FILE [--allow-host HOST|--work-dir DIR|--prefer-oss true|--links FILE|--signer-profile NAME|--output FILE]");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

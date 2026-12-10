@@ -571,7 +571,7 @@ function CreateDialog({
             <Field label="服务器地址" hint="格式为 host:port">
               <Input
                 className="font-mono"
-                placeholder="survival.talexck.com:25565"
+                placeholder="survival.example.com:25565"
                 value={address}
                 onChange={(event) => setAddress(event.target.value)}
               />

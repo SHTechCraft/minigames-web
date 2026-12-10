@@ -7,6 +7,7 @@ import { runtime } from "../worker/runtime.ts";
 const oauth = {
   MUA_CLIENT_ID: "mua-test-app", MUA_CLIENT_SECRET: "mua-test-secret",
   GITHUB_CLIENT_ID: "local-test-app", GITHUB_CLIENT_SECRET: "local-test-secret",
+  POCKET_ID_ISSUER: "https://id.example.test",
   POCKET_ID_CLIENT_ID: "pocket-test-app", POCKET_ID_CLIENT_SECRET: "pocket-test-secret",
   IDENTITY_DATABASE_URL: "postgres://identity.invalid/test",
   SESSION_SECRET: "test-only-session-secret-with-32-characters",
@@ -58,10 +59,13 @@ describe("Hono session boundary", () => {
 
     const pocketLogin = await app.request("https://panel.test/api/auth/login/pocketid", {}, oauth);
     const pocketLocation = new URL(pocketLogin.headers.get("location")!);
-    expect(pocketLocation.origin + pocketLocation.pathname).toBe("https://id.talexck.com/authorize");
+    expect(pocketLocation.origin + pocketLocation.pathname).toBe("https://id.example.test/authorize");
     expect(pocketLocation.searchParams.get("scope")).toBe("openid");
     expect(pocketLocation.searchParams.get("nonce")).toBeTruthy();
     expect(pocketLocation.searchParams.get("code_challenge_method")).toBe("S256");
+
+    expect((await app.request("https://panel.test/api/auth/login/pocketid", {}, { ...oauth, POCKET_ID_ISSUER: undefined })).status).toBe(503);
+    expect((await app.request("https://panel.test/api/auth/login/pocketid", {}, { ...oauth, POCKET_ID_ISSUER: "http://insecure.example.test" })).status).toBe(503);
   });
 
   it("blocks anonymous snapshots and cross-origin mutations", async () => {
