@@ -28,12 +28,12 @@ export function parseMinecraftText(input: string): MinecraftTextSegment[] {
   return segments;
 }
 
-export type TemplateVariables = Record<"SERVER_ID" | "INSTANCE_ID" | "SERVER_PORT" | "POSTGRES_HOST" | "POSTGRES_PORT" | "POSTGRES_USER" | "POSTGRES_PASSWORD" | "RESOURCE_PACK_URL" | "RESOURCE_PACK_SHA1", string>;
+export type TemplateVariables = Record<"SERVER_ID" | "INSTANCE_ID" | "SERVER_PORT" | "POSTGRES_HOST" | "POSTGRES_PORT" | "POSTGRES_USER" | "POSTGRES_PASSWORD" | "POSTGRES_SSLMODE" | "RESOURCE_PACK_URL" | "RESOURCE_PACK_SHA1", string>;
 export function renderVariables(text: string, variables: Partial<TemplateVariables>): string {
   return text.replace(/\$\{([A-Z0-9_]+)\}/g, (placeholder, name: string) => variables[name as keyof TemplateVariables] ?? placeholder);
 }
 export function unknownPlaceholders(text: string): { line: number; name: string }[] {
-  const known: Record<keyof TemplateVariables, true> = { SERVER_ID: true, INSTANCE_ID: true, SERVER_PORT: true, POSTGRES_HOST: true, POSTGRES_PORT: true, POSTGRES_USER: true, POSTGRES_PASSWORD: true, RESOURCE_PACK_URL: true, RESOURCE_PACK_SHA1: true };
+  const known: Record<keyof TemplateVariables, true> = { SERVER_ID: true, INSTANCE_ID: true, SERVER_PORT: true, POSTGRES_HOST: true, POSTGRES_PORT: true, POSTGRES_USER: true, POSTGRES_PASSWORD: true, POSTGRES_SSLMODE: true, RESOURCE_PACK_URL: true, RESOURCE_PACK_SHA1: true };
   const unknown: { line: number; name: string }[] = [];
   for (const [index, line] of text.split("\n").entries()) for (const match of line.matchAll(/\$\{([^}]+)\}/g)) if (!known[match[1] as keyof TemplateVariables]) unknown.push({ line: index + 1, name: match[1]! });
   return unknown;

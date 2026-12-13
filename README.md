@@ -76,7 +76,7 @@ MUA 登录后，可在大厅执行 `/secret`，到 `/account` 填写区分大小
 PostgreSQL 关系表保存不可变候选、审批记录与已批准发布目标；配置文件正文保存在 CAS，仅在编辑或查看单文件差异时按需下载。公开 Modrinth 模组保存固定的上游项目、版本、文件与 SHA-256，由 Scheduler 直下校验，不重复上传 OSS。
 
 1. 初始化或升级发布库：`psql service=release_admin -f ops/release/setup.sql`，为读取、提交、审批角色分别配置凭据（远程连接建议使用 `sslmode=verify-full`）。
-2. Web 配置 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL`、`MINIGAMES_RELEASE_APPROVER_DB_URL`（或对应的 `*_FILE`）、至少 32 字符的 `SCHEDULER_API_KEY`、游戏机回环地址 `SCHEDULER_POSTGRES_URL` 及 `OSS_CAS_*`。如需 Scheduler 自建 SSH 隧道，额外配置 `SCHEDULER_POSTGRES_SSH_URL`、`SCHEDULER_POSTGRES_SSH_HOST_KEY` 与 base64 编码的 `SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`（相关凭据仅经机器接口下发，不进入网页快照）。
+2. Web 配置 `MINIGAMES_RELEASE_VIEW_DB_URL`、`MINIGAMES_RELEASE_SUBMITTER_DB_URL`、`MINIGAMES_RELEASE_APPROVER_DB_URL`（或对应的 `*_FILE`）、至少 32 字符的 `SCHEDULER_API_KEY`、游戏机数据库连接 `SCHEDULER_POSTGRES_URL`（远程直连强制要求 `sslmode=verify-full`，本地回环允许 `sslmode=disable`）及 `OSS_CAS_*`（数据库连接凭据仅经机器接口下发，不进入网页快照）。
 3. 离线导入快照时可执行 `psql service=release_submitter -v revision=<新UUID> -f ops/release/submit.sql`（后续版本附加 `-v base=<当前已批准UUID>`），再由具备 `admin.superadmin` 权限的用户在「变更」页面审核批准。
 4. 历史资源来源回填与 Modrinth 直连迁移辅助脚本：
 

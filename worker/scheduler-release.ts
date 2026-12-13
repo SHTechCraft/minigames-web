@@ -11,9 +11,6 @@ import { storeTelemetry } from "./telemetry.ts";
 export type SchedulerReleaseEnv = ReleaseViewerEnv & OssUploadEnv & {
   SCHEDULER_API_KEY?: string;
   SCHEDULER_POSTGRES_URL?: string;
-  SCHEDULER_POSTGRES_SSH_URL?: string;
-  SCHEDULER_POSTGRES_SSH_HOST_KEY?: string;
-  SCHEDULER_POSTGRES_SSH_PRIVATE_KEY?: string;
   TELEMETRY_DATABASE_URL?: string;
   SECRET_SALT?: string;
 };
@@ -49,39 +46,23 @@ async function current(env: SchedulerReleaseEnv) {
   }
 }
 
-function postgresSsh(env: SchedulerReleaseEnv, host: string, port: number) {
-  const { SCHEDULER_POSTGRES_SSH_URL: endpoint, SCHEDULER_POSTGRES_SSH_HOST_KEY: hostKey,
-    SCHEDULER_POSTGRES_SSH_PRIVATE_KEY: encodedKey } = env;
-  if (!endpoint && !hostKey && !encodedKey) return undefined;
-  const url = new URL(endpoint ?? "");
-  const sshHost = url.hostname.replace(/^\[|\]$/g, "");
-  const sshPort = Number(url.port || 22);
-  const privateKey = Buffer.from(encodedKey ?? "", "base64").toString("utf8").trim() + "\n";
-  if (host !== "127.0.0.1" || port < 1024 || url.protocol !== "ssh:" || sshPort === 0 || url.password
-    || !/^[a-z_][a-z0-9_-]*$/i.test(url.username) || !/^[a-z0-9:][a-z0-9.:-]*$/i.test(sshHost)
-    || (url.pathname !== "" && url.pathname !== "/") || url.search || url.hash
-    || !/^ssh-ed25519 [a-z0-9+/]+={0,2}$/i.test(hostKey ?? "")
-    || !/^-----BEGIN OPENSSH PRIVATE KEY-----\n[\w+/=\n]+\n-----END OPENSSH PRIVATE KEY-----\n$/.test(privateKey)) throw new Error();
-  return { host: sshHost, port: sshPort, username: url.username, remote_port: 10864, host_key: hostKey!, private_key: privateKey };
-}
-
 function postgres(env: SchedulerReleaseEnv) {
   const value = env.SCHEDULER_POSTGRES_URL;
   try {
     const url = new URL(value ?? "");
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (!loopback || !url.username || !url.password || url.pathname !== "/postgres" || url.hash
-      || url.searchParams.size !== 1 || url.searchParams.get("sslmode") !== "disable") throw new Error();
+    if (url.pathname !== "/postgres"
+      || url.searchParams.size > 1
+      || (url.searchParams.size === 1 && !url.searchParams.has("sslmode"))) throw new Error();
     const validated = new URL(releaseConnection(value, undefined));
     const port = Number(validated.port || 5432);
     const hostname = validated.hostname.startsWith("[") ? validated.hostname.slice(1, -1) : validated.hostname;
-    const ssh = postgresSsh(env, hostname, port);
+    const sslmode = validated.searchParams.get("sslmode") ?? "verify-full";
     return {
       host: hostname,
       port,
       username: decodeURIComponent(validated.username),
       password: decodeURIComponent(validated.password),
-      ...(ssh && { ssh }),
+      sslmode,
     };
   } catch {
     throw new HTTPException(503, { message: "Scheduler database is unavailable" });
